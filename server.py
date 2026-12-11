@@ -1,5 +1,6 @@
 """PRIVI free pilot: owner login and public illustrated cinema. No live billing or paid AI."""
 import os,json,pathlib,time,secrets,hmac,hashlib,re,base64,threading,datetime,socket,logging
+import cloud_clip
 from http.server import ThreadingHTTPServer,SimpleHTTPRequestHandler
 from urllib.parse import urlsplit, urlencode, quote
 from urllib.request import Request, urlopen, build_opener, HTTPRedirectHandler
@@ -303,6 +304,14 @@ class Handler(SimpleHTTPRequestHandler):
                     supa(target,"DELETE",jwt=jwt)
                     return self.response_json(200,{"ok":True})
                 return self.response_json(200,{"plan":rows[0]["plan"]})
+            if path=="cloud-clip-status" and method=="GET":return self.response_json(200,{"available":bool(owner and cloud_clip.available())})
+            if path in ("cloud-clip-submit","cloud-clip-job") and method=="POST":
+                if not owner:raise AccountError(403,"Verified founder required.")
+                body=self.customer_body(4096)
+                try:
+                    result=cloud_clip.submit(uid,body,ROOT) if path=="cloud-clip-submit" else cloud_clip.job(uid,body.get("receipt"))
+                except cloud_clip.Error as e:raise AccountError(e.status,str(e))
+                return self.response_json(202 if path=="cloud-clip-submit" else 200,result)
             if path.startswith("native-film/"):return self.native_film(path.removeprefix("native-film/"),method,uid,owner)
             if method=="GET" and path=="native-video-status":
                 return self.response_json(200,{"available":bool(NATIVE_VIDEO and owner and rpc("privi_native_video_status") is True)})
@@ -415,7 +424,7 @@ class Handler(SimpleHTTPRequestHandler):
             if asset:return self.response(200,asset[0],asset[1])
             return self.response_json(503,{"error":"Reference temporarily unavailable."})
         if path=="/api/health":
-            return self.response_json(200,{"status":"ok","version":"automatic-film-workflow-37","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
+            return self.response_json(200,{"status":"ok","version":"hosted-inference-38","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
         if path in ("/film-studio.html","/classic-studio.html") and not CREATOR:return self.send_error(503,"Creator not yet enabled")
         if path=="/api/session":return self.response_json(200,self.session())
         if path=="/api/catalog":return self.response_json(200,[])
