@@ -52,7 +52,7 @@ def make_options(project,count=4,seed=42,pose="portrait",emotion="neutral"):
                            "file":f"{identity}-{hashlib.sha256(style.encode()).hexdigest()[:8]}-{pose}-{emotion}-{variant_seed}.png"})
     return result
 
-def generate(options,model,out,device,steps):
+def generate(options,model,out,device,steps,progress=None):
     import torch
     from diffusers import StableDiffusionXLPipeline
     if device=="cuda" and not torch.cuda.is_available():
@@ -74,6 +74,7 @@ def generate(options,model,out,device,steps):
         finally:
             tmp.unlink(missing_ok=True)
         entry["status"]="generated"
+        if progress:progress(sum(x.get("status")=="generated" for x in options),len(options))
         print("Generated",target.name,flush=True)
 
 def main():
