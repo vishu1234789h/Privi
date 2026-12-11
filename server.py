@@ -159,6 +159,10 @@ class Handler(SimpleHTTPRequestHandler):
             return self.response_json(404,{"error":"Unknown account action."})
         except AccountError as e:return self.response_json(e.status,{"error":str(e)})
         except Exception:return self.response_json(503,{"error":"Account service unavailable."})
+    def do_HEAD(self):
+        if urlsplit(self.path).path=="/api/health":
+            return self.response_json(200,{"status":"ok"})
+        return super().do_HEAD()
     def do_GET(self):
         path=urlsplit(self.path).path
         if path.startswith("/api/customer/"):return self.customer(path.removeprefix("/api/customer/"),"GET")
@@ -198,4 +202,7 @@ class Handler(SimpleHTTPRequestHandler):
         if not good:return self.response_json(401,{"error":"Invalid owner sign-in."})
         self.response_json(200,{"ok":True},"privi_owner="+new_session()+"; Path=/; Max-Age=28800; Secure; HttpOnly; SameSite=Strict")
 if __name__=="__main__":
-    ThreadingHTTPServer(("0.0.0.0",int(os.environ.get("PORT","10000"))),Handler).serve_forever()
+    port=int(os.environ.get("PORT") or "10000")
+    server=ThreadingHTTPServer(("0.0.0.0",port),Handler)
+    print(f"PRIVI listening on 0.0.0.0:{port}",flush=True)
+    server.serve_forever()
