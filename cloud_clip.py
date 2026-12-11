@@ -2,7 +2,7 @@
 No paid inference endpoint, automatic retries or fal.ai fallback.
 Jobs are process-local; a server restart invalidates pending receipts.
 """
-import hashlib,hmac,json,os,re,threading,time,uuid,logging
+import hashlib,hmac,json,os,re,threading,time,uuid,logging,shutil,subprocess,tempfile,pathlib
 from urllib.parse import urlsplit,quote
 from urllib.request import Request,build_opener,HTTPRedirectHandler
 from urllib.error import HTTPError
@@ -15,6 +15,10 @@ UUID=re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 LOCK=threading.Lock()
 JOBS={}
 ATTEMPTS=[]
+MEDIA=pathlib.Path(tempfile.mkdtemp(prefix="privi-media-"))
+MAX_VIDEO=24*1024*1024
+FFMPEG=shutil.which("ffmpeg")
+FFPROBE=shutil.which("ffprobe")
 LOG=logging.getLogger("privi.zerogpu")
 class Error(Exception):
     def __init__(self,status,message):super().__init__(message);self.status=status
@@ -140,6 +144,88 @@ def scene_image(data):
     if raw.startswith(b"\xff\xd8"):return raw,"scene.jpg","image/jpeg"
     if raw.startswith(b"RIFF") and raw[8:12]==b"WEBP":return raw,"scene.webp","image/webp"
     raise Error(502,"Provider did not return an image")
+def run_ff(args,timeout=90):
+    try:
+        return subprocess.run(args,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True,timeout=timeout).stdout
+    except (OSError,subprocess.SubprocessError):
+        raise Error(502,"Video processing failed; no substitute video generated")
+def inspect_clip(path):
+    if not FFMPEG or not FFPROBE:raise Error(503,"Video validation tools unavailable")
+    info=json.loads(run_ff([FFPROBE,"-v","error","-show_entries","stream=codec_type,width,height:format=duration","-of","json",str(path)],30))
+    streams=info.get("streams",[])
+    if not any(x.get("codec_type")=="audio" for x in streams):raise Error(502,"Generated clip contains no audio track")
+    video=next((x for x in streams if x.get("codec_type")=="video"),None)
+    if not video:raise Error(502,"Generated clip contains no video track")
+    try:duration=float(info["format"]["duration"])
+    except (KeyError,TypeError,ValueError):raise Error(502,"Invalid clip duration")
+    if not 1<=duration<=20:raise Error(502,"Unexpected shot duration")
+    samples=run_ff([FFMPEG,"-v","error","-threads","1","-i",str(path),"-t","8","-an","-vf","fps=3,scale=64:64,format=gray","-f","rawvideo","-pix_fmt","gray","pipe:1"],45)
+    frames=[samples[i:i+4096] for i in range(0,len(samples)-4095,4096)]
+    motion=max((sum(abs(x-y) for x,y in zip(frames[0],f))/4096 for f in frames[1:]),default=0)
+    if motion<0.65:raise Error(502,"Generated clip appears static; no reel clip saved")
+    return round(duration,2)
+def cache_clip(jid,url):
+    dest=MEDIA/(jid+".mp4")
+    try:
+        with request(media_url(url),accept="video/mp4",timeout=60) as response,dest.open("wb") as out:
+            total=0
+            while True:
+                block=response.read(65536)
+                if not block:break
+                total+=len(block)
+                if total>MAX_VIDEO:raise Error(502,"Generated clip exceeds storage limit")
+                out.write(block)
+        duration=inspect_clip(dest)
+        return duration
+    except Exception:
+        dest.unlink(missing_ok=True)
+        raise
+def cleanup(now):
+    for old in list(JOBS):
+        if JOBS[old]["status"] not in ("queued","running") and now-JOBS[old]["created"]>86400:
+            (MEDIA/(old+".mp4")).unlink(missing_ok=True)
+            del JOBS[old]
+def reel_worker(jid,ids):
+    try:
+        set_job(jid,status="running",stage="Assembling selected shots in 9:16")
+        with tempfile.TemporaryDirectory(prefix="privi-reel-") as tmp:
+            folder=pathlib.Path(tmp)
+            for i,src in enumerate(ids):
+                source=MEDIA/(src+".mp4")
+                target=folder/("shot%d.mp4"%i)
+                run_ff([FFMPEG,"-v","error","-y","-threads","1","-i",str(source),"-map","0:v:0","-map","0:a:0","-vf","scale=576:1024:force_original_aspect_ratio=increase,crop=576:1024,setsar=1,fps=24","-c:v","libx264","-threads","1","-preset","veryfast","-crf","23","-pix_fmt","yuv420p","-c:a","aac","-ar","48000","-ac","2","-af","apad","-shortest",str(target)],120)
+            listing=folder/"shots.txt"
+            listing.write_text("".join("file 'shot%d.mp4'\n"%i for i in range(len(ids))))
+            dest=MEDIA/(jid+".mp4")
+            run_ff([FFMPEG,"-v","error","-y","-f","concat","-safe","1","-i",str(listing),"-c","copy","-movflags","+faststart",str(dest)],60)
+            if not 0<dest.stat().st_size<=50*1024*1024:raise Error(502,"Reel exceeds export limit")
+            set_job(jid,status="completed",stage="Vertical reel ready",local=True,kind="reel")
+        LOG.info("Reel assembly completed")
+    except Exception as e:
+        (MEDIA/(jid+".mp4")).unlink(missing_ok=True)
+        set_job(jid,status="failed",error=str(e) if isinstance(e,Error) else "Reel assembly failed")
+def assemble(uid,body):
+    if not available() or not FFMPEG or not FFPROBE:raise Error(503,"Reel renderer unavailable")
+    receipts=body.get("receipts")
+    if not isinstance(receipts,list) or not 2<=len(receipts)<=3:raise Error(400,"Choose two or three completed shots")
+    ids=[verify(uid,r) for r in receipts]
+    if len(set(ids))!=len(ids):raise Error(400,"Choose distinct shots")
+    jid=str(uuid.uuid4());now=time.time()
+    with LOCK:
+        cleanup(now)
+        if any(j["status"] in ("queued","running") for j in JOBS.values()):raise Error(429,"Another generation or export is running")
+        if sum(j.get("kind")=="reel" for j in JOBS.values())>=3:raise Error(429,"Reel export limit reached for this server")
+        if any(not JOBS.get(i) or JOBS[i]["status"]!="completed" or JOBS[i].get("kind")!="shot" or not (MEDIA/(i+".mp4")).is_file() for i in ids):raise Error(409,"One or more shots expired; generate new shots")
+        JOBS[jid]={"status":"queued","created":now,"kind":"reel"}
+    threading.Thread(target=reel_worker,args=(jid,ids),daemon=True).start()
+    return {"receipt":sign(uid,jid),"status":"queued"}
+def local_media(uid,receipt):
+    jid=verify(uid,receipt)
+    with LOCK:
+        j=JOBS.get(jid)
+        if not j or j.get("status")!="completed" or not j.get("local"):return None
+        path=MEDIA/(jid+".mp4")
+        return path if path.is_file() else None
 def worker(jid,img,scene_prompt,motion_prompt):
     try:
         check_free_account()
@@ -160,7 +246,9 @@ def worker(jid,img,scene_prompt,motion_prompt):
             return data
         result=run_queue(SPACE,"generate_scene",ovi_inputs,jid,"Animating the scene and generating speech (Ovi)")
         url=output_url(result)
-        set_job(jid,status="completed",stage="Clip ready for playback and quality review",url=url)
+        set_job(jid,stage="Checking video movement and audio track")
+        duration=cache_clip(jid,url)
+        set_job(jid,status="completed",stage="Clip ready for playback and quality review",local=True,kind="shot",duration=duration)
         LOG.info("Cinematic two-stage job completed")
     except Error as e:
         LOG.info("Cinematic job failed: %s",str(e))
@@ -190,10 +278,9 @@ def submit(uid,body,root):
         ATTEMPTS[:]=[t for t in ATTEMPTS if now-t<86400]
         if len(ATTEMPTS)>=3:raise Error(429,"Free founder pilot limit reached for this server")
         if any(j["status"] in ("queued","running") for j in JOBS.values()):raise Error(429,"A clip is already being generated")
-        for old in list(JOBS):
-            if now-JOBS[old]["created"]>86400:del JOBS[old]
+        cleanup(now)
         ATTEMPTS.append(now)
-        JOBS[jid]={"status":"queued","created":now}
+        JOBS[jid]={"status":"queued","created":now,"kind":"shot"}
     threading.Thread(target=worker,args=(jid,img,scene_prompt,motion_prompt),daemon=True).start()
     return {"receipt":sign(uid,jid),"status":"queued"}
 def job(uid,receipt):
