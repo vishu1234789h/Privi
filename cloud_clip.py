@@ -36,8 +36,8 @@ def request(url,method="GET",data=None,content_type="application/json",accept="a
     except (OSError,ValueError):raise Error(503,"Hugging Face Space unavailable")
 def json_request(url,method="GET",data=None,content_type="application/json"):
     with request(url,method,data,content_type) as response:
-        raw=response.read(1024*1024+1)
-        if len(raw)>1024*1024:raise Error(502,"Invalid inference response")
+        raw=response.read(4*1024*1024+1)
+        if len(raw)>4*1024*1024:raise Error(502,"Invalid inference response")
         return json.loads(raw)
 def check_free_account():
     # Fail closed for accounts eligible for paid ZeroGPU overage.
@@ -84,38 +84,48 @@ def worker(jid,img,prompt):
         files=json_request(SPACE+"/gradio_api/upload","POST",upload,"multipart/form-data; boundary="+boundary)
         if not isinstance(files,list) or not files or not isinstance(files[0],str) or not files[0].startswith("/") or len(files[0])>2048:raise Error(502,"Reference upload failed")
         reference={"path":files[0],"orig_name":"reference.png","mime_type":"image/png","meta":{"_type":"gradio.FileData"}}
-        payload=json.dumps({"data":[prompt,20,reference],"session_hash":uuid.uuid4().hex}).encode()
-        result=json_request(SPACE+ENDPOINT,"POST",payload)
+        config=json_request(SPACE+"/config")
+        deps=config.get("dependencies",[]) if isinstance(config,dict) else []
+        dep=next((d for d in deps if isinstance(d,dict) and d.get("api_name")=="generate_scene"),None)
+        if not dep or type(dep.get("id")) is not int or len(dep.get("inputs",[])) not in (3,4):
+            raise Error(502,"Ovi API schema changed; generation disabled until adapter is updated")
+        session=uuid.uuid4().hex
+        data=[prompt,20,reference]
+        if len(dep["inputs"])==4:data.append(None)  # Gradio session State
+        payload=json.dumps({"data":data,"fn_index":dep["id"],"session_hash":session}).encode()
+        result=json_request(SPACE+"/gradio_api/queue/join","POST",payload)
         event=result.get("event_id","") if isinstance(result,dict) else ""
         if not isinstance(event,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",event):raise Error(502,"Space returned no queue receipt")
-        set_job(jid,status="running")
         deadline=time.monotonic()+900
-        with request(SPACE+ENDPOINT+"/"+event,accept="text/event-stream",timeout=120) as stream:
-            event_type=""
+        with request(SPACE+"/gradio_api/queue/data?session_hash="+session,accept="text/event-stream",timeout=120) as stream:
             parts=[]
             while time.monotonic()<deadline:
                 line=stream.readline(1024*1024+1)
                 if not line:break
                 if len(line)>1024*1024:raise Error(502,"Invalid inference event")
                 line=line.decode("utf-8").rstrip("\r\n")
-                if line.startswith("event:"):event_type=line[6:].strip()
-                elif line.startswith("data:"):
+                if line.startswith("data:"):
                     parts.append(line[5:].lstrip())
                     if sum(map(len,parts))>1024*1024:raise Error(502,"Invalid inference event")
-                elif not line:
-                    if event_type=="complete":
-                        url=output_url(json.loads("\n".join(parts)))
+                elif not line and parts:
+                    message=json.loads("\n".join(parts));parts=[]
+                    if not isinstance(message,dict) or message.get("event_id") not in (None,event):continue
+                    kind=message.get("msg")
+                    if kind in ("process_starts","process_generating","progress"):set_job(jid,status="running")
+                    if kind=="process_completed" and message.get("success") is True:
+                        output=message.get("output") or {}
+                        url=output_url(output.get("data"))
                         set_job(jid,status="completed",url=url)
                         return
-                    if event_type=="error":
-                        detail=" ".join(parts).lower()
+                    if kind in ("process_completed","unexpected_error","queue_full","server_stopped"):
+                        detail=json.dumps(message.get("output") or message.get("message") or message).lower()
                         if any(word in detail for word in ("quota","gpu time","credit","rate limit")):raise Error(429,"Free ZeroGPU quota unavailable. No paid fallback.")
+                        if any(word in detail for word in ("duration","maximum allowed","illegal duration")):raise Error(503,"Ovi requests more GPU time per clip than this account allows.")
                         if any(word in detail for word in ("login","log in","authentication","unauthorized","sign in")):raise Error(403,"Ovi rejected Hugging Face authentication.")
-                        if any(word in detail for word in ("gpu","cuda","memory","capacity","busy")):raise Error(503,"Ovi GPU is unavailable or overloaded. No paid fallback.")
+                        if kind=="queue_full" or any(word in detail for word in ("gpu","cuda","memory","capacity","busy")):raise Error(503,"Ovi GPU is unavailable or overloaded. No paid fallback.")
                         if any(word in detail for word in ("image","filepath","file data","validation","argument")):raise Error(502,"Ovi rejected the image or input format.")
-                        LOG.info("Ovi error event: %s", "no diagnostic supplied" if detail in ("", "null", "[null]") else "unclassified upstream diagnostic")
-                        raise Error(502,"Ovi Space failed without a usable diagnostic. Try its public demo with the same image; no paid fallback.")
-                    event_type="";parts=[]
+                        LOG.info("Ovi queue failed: %s",kind)
+                        raise Error(502,"Ovi Space returned a generation error without a recognized cause. No paid fallback.")
         raise Error(502,"Space queue ended without a completed MP4")
     except Error as e:
         LOG.info("ZeroGPU job failed: %s",str(e))
