@@ -49,6 +49,12 @@ def reference_asset(key):
 class AccountError(Exception):
     def __init__(self,status,message):
         super().__init__(message);self.status=status
+def normalize_account_email(value):
+    if not isinstance(value,str):raise AccountError(400,"Enter a valid email address.")
+    value=value.strip()
+    if not 3<=len(value)<=254 or not re.fullmatch(r"[^\s@\x00-\x1f\x7f]+@[^\s@\x00-\x1f\x7f]+",value):
+        raise AccountError(400,"Enter a valid email address.")
+    return value
 def supa(path,method="GET",data=None,jwt=None):
     if not SUPABASE.startswith("https://") or not PUBLISHABLE:
         raise AccountError(503,"Account database is not configured.")
@@ -135,13 +141,11 @@ class Handler(SimpleHTTPRequestHandler):
     def customer(self,path,method):
         try:
             if method=="POST" and path=="recover":
-                body=self.customer_body();email=body.get("email","")
-                if not isinstance(email,str) or not 3<=len(email)<=254 or "@" not in email:
-                    raise AccountError(400,"Enter your account email.")
+                body=self.customer_body();email=normalize_account_email(body.get("email",""))
                 if not allow_attempt():raise AccountError(429,"Too many recovery attempts. Try again later.")
                 try:supa("/auth/v1/recover?"+urlencode({"redirect_to":"https://privi-cinema-demo.onrender.com/account.html"}),"POST",{"email":email.strip()})
                 except AccountError as e:
-                    if e.status==503:raise
+                    if e.status==429 or e.status>=500:raise
                 return self.response_json(200,{"ok":True})
             if method=="POST" and path=="reset-password":
                 if not self.headers.get("Authorization","").startswith("Bearer "):raise AccountError(401,"Open your password reset email first.")
@@ -155,17 +159,24 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.response_json(200,{"ok":True},"privi_customer=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict")
             if method=="POST" and path in ("login","signup"):
                 body=self.customer_body()
-                email=body.get("email","");password=body.get("password","")
-                if not isinstance(email,str) or not isinstance(password,str) or not 3<=len(email)<=254 or not 8<=len(password.encode("utf-8"))<=72 or "@" not in email:
-                    raise AccountError(400,"Enter a valid email and a password of 8 to 72 UTF-8 bytes. Do not use an SMTP key.")
+                email=normalize_account_email(body.get("email",""));password=body.get("password","")
+                if not isinstance(password,str) or not 8<=len(password.encode("utf-8"))<=72:
+                    raise AccountError(400,"Enter a password of 8 to 72 UTF-8 bytes. Do not use an SMTP key.")
                 if path=="signup":
                     supa("/auth/v1/signup?"+urlencode({"redirect_to":"https://privi-cinema-demo.onrender.com/account.html"}),"POST",{"email":email.strip(),"password":password})
                     return self.response_json(200,{"ok":True})
                 j=supa("/auth/v1/token?grant_type=password","POST",{"email":email,"password":password})
-                if not j.get("access_token") or not (j.get("user") or {}).get("email_confirmed_at"):
+                if not isinstance(j,dict) or not isinstance(j.get("user"),dict):
+                    raise AccountError(502,"Unexpected sign-in response. Try again later.")
+                account=j["user"];token=j.get("access_token")
+                if not account.get("email_confirmed_at"):
                     raise AccountError(401,"Verify your email before signing in.")
-                ttl=max(1,min(int(j.get("expires_in",3600)),3600))
-                return self.response_json(200,{"user":{"id":j["user"]["id"]}},"privi_customer="+j["access_token"]+"; Path=/; Max-Age="+str(ttl)+"; Secure; HttpOnly; SameSite=Strict")
+                if not account.get("id") or not isinstance(token,str) or not 20<len(token)<8185 or not re.fullmatch(r"[A-Za-z0-9_.-]+",token):
+                    raise AccountError(502,"Unexpected sign-in response. Try again later.")
+                try:ttl=min(int(j.get("expires_in",3600)),3600)
+                except (TypeError,ValueError,OverflowError):raise AccountError(502,"Unexpected session expiry. Try again later.")
+                if ttl<=0:raise AccountError(502,"Session expired. Try again.")
+                return self.response_json(200,{"user":{"id":account["id"]}},"privi_customer="+token+"; Path=/; Max-Age="+str(ttl)+"; Secure; HttpOnly; SameSite=Strict")
             if method=="POST" and path=="logout":
                 try:supa("/auth/v1/logout","POST",{},self.customer_jwt())
                 except AccountError:pass
@@ -289,7 +300,7 @@ class Handler(SimpleHTTPRequestHandler):
             if asset:return self.response(200,asset[0],asset[1])
             return self.response_json(503,{"error":"Reference temporarily unavailable."})
         if path=="/api/health":
-            return self.response_json(200,{"status":"ok","version":"motion-and-background-25","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
+            return self.response_json(200,{"status":"ok","version":"auth-reliability-26","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
         if path in ("/film-studio.html","/classic-studio.html") and not CREATOR:return self.send_error(503,"Creator not yet enabled")
         if path=="/api/session":return self.response_json(200,self.session())
         if path=="/api/catalog":return self.response_json(200,[])
