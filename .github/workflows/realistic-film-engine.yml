@@ -1,0 +1,35 @@
+name: PRIVI Realistic Film Engine
+on:
+  push:
+    branches: [main, 'fix/realistic-film-engine-36']
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+      - run: python3 -m py_compile server.py local-ai/realistic_pipeline.py local-ai/film_service.py local-ai/movie_audio.py
+      - run: python3 tests/realistic_film_pipeline.py
+      - run: python3 tests/native_speaking_video.py
+      - run: python3 tests/http_security.py
+      - name: Check browser script syntax
+        run: |
+          python3 - <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+          class Scripts(HTMLParser):
+              def __init__(self):super().__init__();self.in_script=False;self.parts=[]
+              def handle_starttag(self,tag,attrs):
+                  if tag=="script" and not dict(attrs).get("src"):self.in_script=True
+              def handle_endtag(self,tag):
+                  if tag=="script":self.in_script=False
+              def handle_data(self,data):
+                  if self.in_script:self.parts.append(data)
+          p=Scripts();p.feed(Path("public/film-studio.html").read_text());Path("/tmp/film.js").write_text("\n".join(p.parts))
+          PY
+          node --check /tmp/film.js
