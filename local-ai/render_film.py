@@ -1,11 +1,13 @@
 """Optional local open-source film production. Run on your own GPU computer, not Render."""
-import argparse,json,pathlib,re,subprocess,sys,shutil,math
+import argparse,json,pathlib,re,subprocess,sys,shutil,math,hashlib,tempfile,os
 CAST=["Investigator","Explorer","Spirit","Guardian","Detective","Hero"]
 def run(args, cwd=None):
     subprocess.run([str(x) for x in args],cwd=cwd,check=True)
 def read_project(path):
+    if path.stat().st_size>2_000_000:raise ValueError("Movie plan exceeds 2 MB")
     p=json.loads(path.read_text(encoding="utf-8"))
-    raw=p.get("story","").strip()
+    if not isinstance(p,dict) or not isinstance(p.get("story"),str):raise ValueError("Invalid movie plan")
+    raw=p["story"].strip()
     if not raw or len(raw)>35000:raise ValueError("Story must contain 1 to 35000 characters")
     if p.get("version")==2 and isinstance(p.get("scenes"),list) and p["scenes"]:
         characters=p.get("characters",[])
@@ -33,8 +35,35 @@ def clip_duration(path):
     if not math.isfinite(seconds) or seconds<=0:raise ValueError("Invalid media duration: "+str(path))
     return seconds
 
-def assemble_segments(shots,out,with_voice=False,bgm=None):
+def atomic_json(path,value):
+    with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",dir=path.parent,delete=False) as f:
+        tmp=pathlib.Path(f.name)
+        try:json.dump(value,f,ensure_ascii=False,indent=2)
+        except BaseException:
+            tmp.unlink(missing_ok=True);raise
+    try:os.replace(tmp,path)
+    finally:tmp.unlink(missing_ok=True)
+def file_digest(path):
+    h=hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda:f.read(1024*1024),b""):h.update(block)
+    return h.hexdigest()
+def scene_references(manifest,shots,default=None):
+    refs=[default]*len(shots)
+    if manifest is None:return refs
+    data=json.loads(manifest.read_text(encoding="utf-8"))
+    if not isinstance(data,dict):raise ValueError("Scene references must map 1-based scene numbers to local image paths")
+    for key,value in data.items():
+        if not isinstance(key,str) or not key.isdigit() or not 1<=int(key)<=len(shots) or not isinstance(value,str):raise ValueError("Invalid scene reference")
+        image=(manifest.parent/value).resolve()
+        if not image.is_file() or image.suffix.lower() not in (".jpg",".jpeg",".png",".webp") or image.stat().st_size>30*1024*1024:raise ValueError("Invalid reference image for scene "+key)
+        refs[int(key)-1]=image
+    return refs
+def assemble_segments(shots,out,with_voice=False,bgm=None,resolution="720p"):
     """Join existing clips with optional speech and licensed music; no model inference."""
+    sizes={"720p":(1280,720),"1080p":(1920,1080),"4k":(3840,2160)}
+    if resolution not in sizes or not shots:raise ValueError("Invalid export resolution or empty shot list")
+    width,height=sizes[resolution]
     segments=[]
     for i,shot in enumerate(shots):
         video=out/f"shot-{i:04}.mp4";final=out/f"segment-{i:04}.mp4"
@@ -53,13 +82,18 @@ def assemble_segments(shots,out,with_voice=False,bgm=None):
         if with_voice:cmd+=["-i",audio]
         else:cmd+=["-f","lavfi","-i","anullsrc=r=48000:cl=stereo"]
         cmd+=["-t",f"{duration:.6f}","-map","0:v:0","-map","1:a:0","-vf",
-              f"scale=1280:704:force_original_aspect_ratio=decrease,pad=1280:704:(ow-iw)/2:(oh-ih)/2,fps=24,tpad=stop_mode=clone:stop_duration={duration:.6f}",
-              "-af","apad","-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac","-ar","48000","-ac","2",final]
+              f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,tpad=stop_mode=clone:stop_duration={duration:.6f}",
+              "-af","apad","-c:v","libx264","-preset","veryfast","-threads","2","-crf","20","-pix_fmt","yuv420p","-c:a","aac","-ar","48000","-ac","2",final]
         run(cmd);segments.append(final)
     listing=out/"concat.txt"
     listing.write_text("".join("file '"+x.name+"'\n" for x in segments),encoding="utf-8")
     original=out/"privi-cinematic.mp4"
-    run(["ffmpeg","-y","-f","concat","-safe","1","-i",listing,"-c","copy","-movflags","+faststart",original])
+    pending=out/"privi-cinematic.pending.mp4"
+    try:
+        run(["ffmpeg","-y","-f","concat","-safe","1","-i",listing,"-c","copy","-movflags","+faststart",pending])
+        clip_duration(pending)
+        pending.replace(original)
+    finally:pending.unlink(missing_ok=True)
     if bgm:
         mixed=out/"privi-cinematic-mixed.mp4"
         run(["ffmpeg","-y","-i",original,"-stream_loop","-1","-i",bgm.resolve(),"-filter_complex","[1:a]volume=0.13[music];[0:a][music]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]","-map","0:v:0","-map","[a]","-c:v","copy","-c:a","aac","-movflags","+faststart","-shortest",mixed])
@@ -74,6 +108,9 @@ def main():
     a.add_argument("--wan",type=pathlib.Path,help="Installed Wan2.2 checkout")
     a.add_argument("--weights",type=pathlib.Path,help="Wan2.2-TI2V-5B weights")
     a.add_argument("--reference-image",type=pathlib.Path,help="Optional authorized fictional character reference")
+    a.add_argument("--scene-references",type=pathlib.Path,help="JSON map of 1-based scene numbers to authorized local reference images")
+    a.add_argument("--resolution",choices=["720p","1080p","4k"],default="720p",help="Output resolution; 4K is upscaled, not native AI inference")
+    a.add_argument("--resume",action="store_true",help="Reuse only clips matching the same prompt, reference and model installation")
     a.add_argument("--voice",type=pathlib.Path,help="Your own voice sample")
     a.add_argument("--indic",action="store_true",help="Generate individual dialogue with local Indic Parler-TTS")
     a.add_argument("--bgm",type=pathlib.Path,help="Optional licensed soundtrack file")
@@ -86,7 +123,7 @@ def main():
     a.add_argument("--use-existing-dialogue",action="store_true",help="Use existing voice-NNNN.wav files during assembly or rendering")
     args=a.parse_args();out=args.out.resolve();out.mkdir(parents=True,exist_ok=True)
     p,shots=read_project(args.project)
-    (out/"shot-plan.json").write_text(json.dumps(shots,ensure_ascii=False,indent=2),encoding="utf-8")
+    atomic_json(out/"shot-plan.json",shots)
     print(len(shots),"shots planned; all story text preserved. Target minutes:",p.get("length"))
     if args.render and args.assemble_only:raise SystemExit("Choose render or assemble-only, not both.")
     if not args.render and not args.assemble_only:return
@@ -94,7 +131,7 @@ def main():
         if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):raise SystemExit("Install FFmpeg and ffprobe.")
         if args.bgm and not args.bgm.is_file():raise SystemExit("Soundtrack not found.")
         if args.indic or args.voice:raise SystemExit("Assembly uses existing dialogue files; do not select a speech model.")
-        assemble_segments(shots,out,args.use_existing_dialogue,args.bgm)
+        assemble_segments(shots,out,args.use_existing_dialogue,args.bgm,args.resolution)
         return
     print("Experimental local renderer: target runtime, lip-sync and actor consistency are not guaranteed. Named Indic voices require model access; a supplied cloned voice sample applies to all narration.")
     if len(shots)>args.max_shots:raise SystemExit("Shot count exceeds limit; explicitly increase --max-shots or split project.")
@@ -132,11 +169,28 @@ def main():
             torchaudio.save(str(out/f"voice-{i:04}.wav"),wav.cpu(),model.sr)
         del model
         if torch.cuda.is_available():torch.cuda.empty_cache()
+    refs=scene_references(args.scene_references,shots,args.reference_image.resolve() if args.reference_image else None)
     for i,shot in enumerate(shots):
         video=out/f"shot-{i:04}.mp4"
-        cmd=[sys.executable,wan/"generate.py","--task","ti2v-5B","--size","1280*704","--ckpt_dir",weights,"--offload_model","True","--convert_model_dtype","--t5_cpu","--prompt",shot["prompt"],"--save_file",video]
-        if args.reference_image:cmd+=["--image",args.reference_image.resolve()]
-        run(cmd,cwd=wan)
+        meta=out/f"shot-{i:04}.json"
+        reference=refs[i]
+        identity={"prompt":shot["prompt"],"reference_sha256":file_digest(reference) if reference else None,"generator_sha256":file_digest(wan/"generate.py"),"weights_path":str(weights),"weights_files":[[str(f.relative_to(weights)),f.stat().st_size,f.stat().st_mtime_ns] for f in sorted(weights.rglob("*")) if f.is_file()],"task":"ti2v-5B","size":"1280*704"}
+        if args.resume and video.is_file() and meta.is_file():
+            try:
+                prior=json.loads(meta.read_text(encoding="utf-8"))
+                if prior.get("identity")==identity and prior.get("sha256")==file_digest(video) and clip_duration(video)>0:
+                    print(f"Reusing verified clip {i+1}/{len(shots)}",flush=True);continue
+            except (OSError,ValueError,subprocess.SubprocessError):pass
+        pending=out/f"shot-{i:04}.pending.mp4"
+        pending.unlink(missing_ok=True)
+        cmd=[sys.executable,wan/"generate.py","--task","ti2v-5B","--size","1280*704","--ckpt_dir",weights,"--offload_model","True","--convert_model_dtype","--t5_cpu","--prompt",shot["prompt"],"--save_file",pending]
+        if reference:cmd+=["--image",reference]
+        try:
+            run(cmd,cwd=wan)
+            clip_duration(pending)
+            pending.replace(video)
+            atomic_json(meta,{"identity":identity,"sha256":file_digest(video)})
+        finally:pending.unlink(missing_ok=True)
         print(f"Generated clip {i+1}/{len(shots)}",flush=True)
-    assemble_segments(shots,out,bool(args.voice or args.indic or args.use_existing_dialogue),args.bgm)
+    assemble_segments(shots,out,bool(args.voice or args.indic or args.use_existing_dialogue),args.bgm,args.resolution)
 if __name__=="__main__":main()
