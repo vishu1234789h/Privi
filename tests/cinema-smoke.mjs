@@ -67,6 +67,26 @@ try{
  // Restore valid plan and reconcile invalid speaker names.
  await page.evaluate(()=>{const p=getPlan();p.scenes[0].speaker="Missing cast";restoreMovie(p);if(scenes[0].speaker!=="Narrator")throw Error("speaker not reconciled")});
  assert.equal(await page.locator("#names input").count(),2);
+ // Regression: five explicit screenplay scenes can contain twenty speaking/action beats.
+ const longScript=Array.from({length:5},(_,i)=>`**Scene ${i+1}: Railway station**\nThe train stops in darkness.\nArjun: Where are we?\n**Meera:** Stay here.\nArjun: The doors are locked.`).join("\n\n");
+ const planCheck=await page.evaluate(({script,bytes})=>{
+   const parsed=analyse(script);
+   const dialogue=parsed.filter(s=>s.voiceLine);
+   if(parsed.length!==20||dialogue.length!==15)throw Error("Screenplay beats lost: "+parsed.length);
+   if(dialogue.some(s=>!["Arjun","Meera"].includes(s.speaker)))throw Error("Incorrect speaker extraction");
+   if(parsed.some(s=>s.background!=="Old railway station"))throw Error("Incorrect scene headings");
+   if(cinemaLimitError(parsed.length,60)||cinemaLimitError(48,300)||!cinemaLimitError(49,60)||!cinemaLimitError(20,600))throw Error("Incorrect cinema limits");
+   scenes=parsed;cast=[makeCast("Arjun"),makeCast("Meera")];$("story").value=script;$("length").value="1";
+   for(const s of scenes)sceneAudio.set(s,new File([new Uint8Array(bytes)],"test-tone.wav",{type:"audio/wav"}));
+   $("music").value="none";$("quality").value="480";$("previewMode").value="short";go(5);
+   return {count:scenes.length,dialogue:dialogue.length,info:$("cinemaPlanInfo").textContent};
+ },{script:longScript,bytes:Array.from(buf)});
+ assert.equal(planCheck.count,20);assert.equal(planCheck.dialogue,15);
+ assert.match(planCheck.info,/20 story beats/);
+ await page.locator("#previewCinema").click();
+ await page.waitForFunction(()=>document.querySelector("#cinemaStatus").textContent.includes("preview completed"),{},{timeout:110000});
+ assert.match(await page.locator("#cinemaPlanInfo").textContent(),/20 story beats.*All dialogue retained/);
+ console.log("PASS: full 20-beat 3D playback with synthetic speech audio, markdown headings and dialogue.");
  // Public beta entry point must not require account registration.
  await page.goto("http://127.0.0.1:"+server.address().port+"/account.html");
  assert.equal(await page.getByRole("link",{name:"Try free movie studio"}).getAttribute("href"),"/film-studio.html");
