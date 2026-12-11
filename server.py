@@ -249,7 +249,7 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_response(302);self.send_header("Location","/account.html#plans");self.send_header("Cache-Control","no-store");self.end_headers();return
         if path.startswith("/api/customer/"):return self.customer(path.removeprefix("/api/customer/"),"GET")
         if path=="/api/health":
-            return self.response_json(200,{"status":"ok","version":"generation-ledger-11","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
+            return self.response_json(200,{"status":"ok","version":"indic-voice-planning-12","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
         if path in ("/film-studio.html","/classic-studio.html") and not CREATOR:return self.send_error(503,"Creator not yet enabled")
         if path=="/api/session":return self.response_json(200,self.session())
         if path=="/api/catalog":return self.response_json(200,[])
