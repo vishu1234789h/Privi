@@ -1,0 +1,20 @@
+name: PRIVI Local Movie Assembly
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'local-ai/render_film.py'
+      - 'tests/local-assembly.py'
+      - '.github/workflows/local-assembly.yml'
+permissions:
+  contents: read
+jobs:
+  assembly:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: command -v ffmpeg && command -v ffprobe || (sudo apt-get update -qq && sudo apt-get install -y ffmpeg)
+      - run: python3 -m py_compile local-ai/render_film.py
+      - run: python3 tests/local-assembly.py
