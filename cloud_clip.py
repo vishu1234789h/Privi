@@ -26,7 +26,7 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):return None
 OPENER=build_opener(NoRedirect())
 def available():
-    return ENABLED and KEY.startswith("hf_") and len(OWNER_KEY)>=24
+    return ENABLED and KEY.startswith("hf_") and len(OWNER_KEY)>=24 and bool(FFMPEG and FFPROBE)
 def request(url,method="GET",data=None,content_type="application/json",accept="application/json",timeout=30):
     if not (url.startswith(SPACE+"/") or url.startswith(SCENE_SPACE+"/") or url=="https://huggingface.co/api/whoami-v2"):
         raise Error(502,"Invalid inference endpoint")
@@ -154,6 +154,8 @@ def inspect_clip(path):
     info=json.loads(run_ff([FFPROBE,"-v","error","-show_entries","stream=codec_type,width,height:format=duration","-of","json",str(path)],30))
     streams=info.get("streams",[])
     if not any(x.get("codec_type")=="audio" for x in streams):raise Error(502,"Generated clip contains no audio track")
+    sound=run_ff([FFMPEG,"-v","error","-threads","1","-i",str(path),"-t","10","-vn","-ac","1","-ar","8000","-f","s16le","pipe:1"],30)
+    if len(sound)<16000 or max((abs(int.from_bytes(sound[i:i+2],"little",signed=True)) for i in range(0,len(sound)-1,2)),default=0)<64:raise Error(502,"Generated clip audio appears silent")
     video=next((x for x in streams if x.get("codec_type")=="video"),None)
     if not video:raise Error(502,"Generated clip contains no video track")
     try:duration=float(info["format"]["duration"])
@@ -226,6 +228,45 @@ def local_media(uid,receipt):
         if not j or j.get("status")!="completed" or not j.get("local"):return None
         path=MEDIA/(jid+".mp4")
         return path if path.is_file() else None
+def archive_source(uid,receipt):
+    jid=verify(uid,receipt)
+    with LOCK:
+        j=JOBS.get(jid)
+        path=MEDIA/(jid+".mp4")
+        if not j or j.get("status")!="completed" or j.get("kind") not in ("shot","reel") or not path.is_file():
+            raise Error(409,"Only completed videos can be saved")
+        return j["kind"]+"-"+jid+".mp4",path
+def restore_archive(uid,name,stream):
+    if not isinstance(name,str) or not re.fullmatch(r"(shot|reel)-[0-9a-f-]{36}\.mp4",name):
+        raise Error(400,"Invalid saved video")
+    kind,jid=name[:-4].split("-",1)
+    if not UUID.fullmatch(jid):raise Error(400,"Invalid saved video")
+    dest=MEDIA/(jid+".mp4")
+    with LOCK:
+        j=JOBS.get(jid)
+        if j and j.get("status")=="completed" and dest.is_file():
+            return {"receipt":sign(uid,jid),"kind":kind,"status":"completed"}
+        if j and j.get("status") in ("queued","running"):raise Error(409,"Video is being processed")
+    tmp=MEDIA/(uuid.uuid4().hex+".part")
+    try:
+        total=0
+        with tmp.open("wb") as out:
+            while True:
+                block=stream.read(65536)
+                if not block:break
+                total+=len(block)
+                if total>50*1024*1024:raise Error(413,"Saved video exceeds the size limit")
+                out.write(block)
+        if not total:raise Error(502,"Saved video was empty")
+        duration=inspect_clip(tmp) if kind=="shot" else None
+        with LOCK:
+            existing=JOBS.get(jid)
+            if existing and existing.get("status") in ("queued","running"):raise Error(409,"Video is being processed")
+            os.replace(tmp,dest)
+            JOBS[jid]={"status":"completed","kind":kind,"local":True,"created":time.time(),"stage":"Restored from private library"}
+            if duration is not None:JOBS[jid]["duration"]=duration
+        return {"receipt":sign(uid,jid),"kind":kind,"status":"completed"}
+    finally:tmp.unlink(missing_ok=True)
 def worker(jid,img,scene_prompt,motion_prompt):
     try:
         check_free_account()
@@ -241,7 +282,7 @@ def worker(jid,img,scene_prompt,motion_prompt):
         ref=upload_image(SPACE,frame,name,mime)
         def ovi_inputs(n):
             if n not in (3,4):raise Error(502,"Ovi API schema changed")
-            data=[motion_prompt,25,ref]
+            data=[motion_prompt,20,ref]
             if n==4:data.append(None)
             return data
         result=run_queue(SPACE,"generate_scene",ovi_inputs,jid,"Animating the scene and generating speech (Ovi)")
