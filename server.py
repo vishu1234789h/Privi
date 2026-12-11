@@ -12,6 +12,7 @@ CREATOR=os.environ.get("PRIVI_CREATOR_ENABLED","0")=="1"
 SUPABASE=os.environ.get("PRIVI_SUPABASE_URL","").rstrip("/")
 PUBLISHABLE=os.environ.get("PRIVI_SUPABASE_PUBLISHABLE_KEY","")
 SALES=os.environ.get("PRIVI_UPI_ENABLED","0")=="1"
+STREAMING=os.environ.get("PRIVI_STREAMING_ENABLED","0")=="1"
 UPI=os.environ.get("PRIVI_UPI_ID","")
 class AccountError(Exception):
     def __init__(self,status,message):
@@ -120,9 +121,11 @@ class Handler(SimpleHTTPRequestHandler):
                 queue=supa("/rest/v1/privi_payment_requests?"+urlencode({"select":"id,utr,status,submitted_at","status":"eq.pending","order":"submitted_at.asc","limit":"50"}),jwt=jwt) if owner else []
                 return self.response_json(200,{"email":u.get("email"),"owner":owner,"active":active or owner,"valid_until":member[0]["valid_until"] if member else None,"sales_open":sales,"upi_id":UPI if sales else None,"requests":requests,"queue":queue})
             if method=="GET" and path=="films":
+                if not STREAMING:raise AccountError(503,"Private catalogue is not enabled.")
                 films=supa("/rest/v1/privi_films?"+urlencode({"select":"id,title,description,published","order":"created_at.desc","limit":"50"}),jwt=jwt) or []
                 return self.response_json(200,{"films":films})
             if method=="POST" and path=="watch":
+                if not STREAMING:raise AccountError(503,"Private playback is not enabled.")
                 body=self.customer_body();fid=body.get("id","")
                 if not isinstance(fid,str) or not re.fullmatch(r"[0-9a-fA-F-]{36}",fid):raise AccountError(400,"Invalid film.")
                 films=supa("/rest/v1/privi_films?"+urlencode({"select":"object_path","id":"eq."+fid,"limit":"1"}),jwt=jwt) or []
@@ -157,7 +160,7 @@ class Handler(SimpleHTTPRequestHandler):
         path=urlsplit(self.path).path
         if path.startswith("/api/customer/"):return self.customer(path.removeprefix("/api/customer/"),"GET")
         if path=="/api/health":
-            return self.response_json(200,{"status":"ok","version":"public-creator-5","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE)})
+            return self.response_json(200,{"status":"ok","version":"public-creator-5","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
         if path=="/film-studio.html" and not CREATOR:return self.send_error(503,"Creator not yet enabled")
         if path=="/api/session":return self.response_json(200,self.session())
         if path=="/api/catalog":return self.response_json(200,[])
