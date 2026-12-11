@@ -304,12 +304,58 @@ class Handler(SimpleHTTPRequestHandler):
                     supa(target,"DELETE",jwt=jwt)
                     return self.response_json(200,{"ok":True})
                 return self.response_json(200,{"plan":rows[0]["plan"]})
-            if path=="cloud-clip-status" and method=="GET":return self.response_json(200,{"available":bool(owner and cloud_clip.available())})
-            if path in ("cloud-clip-submit","cloud-clip-job","cloud-clip-reel") and method=="POST":
+            if path=="cloud-clip-status" and method=="GET":return self.response_json(200,{"available":bool(owner and cloud_clip.available()),"renderer":bool(cloud_clip.FFMPEG and cloud_clip.FFPROBE),"privateLibrary":bool(owner)})
+            if path.startswith("cloud-clip-") and path in ("cloud-clip-library","cloud-clip-archive","cloud-clip-restore","cloud-clip-delete","cloud-clip-reel","cloud-clip-submit","cloud-clip-job"):
                 if not owner:raise AccountError(403,"Verified founder required.")
+                bucket="privi-reel-library"
+                prefix=uid+"/"
+                def saved_objects():
+                    rows=supa("/storage/v1/object/list/"+bucket,"POST",{"prefix":uid,"limit":100,"offset":0,"sortBy":{"column":"created_at","order":"desc"}},jwt)
+                    if not isinstance(rows,list):raise AccountError(502,"Private video library unavailable.")
+                    return [x for x in rows if isinstance(x,dict) and isinstance(x.get("name"),str) and re.fullmatch(r"(shot|reel)-[0-9a-f-]{36}\.mp4",x["name"])]
+                def object_name(name):
+                    if not isinstance(name,str) or not re.fullmatch(r"(shot|reel)-[0-9a-f-]{36}\.mp4",name) or not cloud_clip.UUID.fullmatch(name.split("-",1)[1][:-4]):
+                        raise AccountError(400,"Invalid saved video name.")
+                    return name
+                def storage_request(name,method="GET",data=None):
+                    name=object_name(name)
+                    if not SUPABASE.startswith("https://") or not PUBLISHABLE:raise AccountError(503,"Private library unavailable.")
+                    base="/storage/v1/object/"+("authenticated/" if method=="GET" else "")+bucket+"/"+quote(prefix+name,safe="/")
+                    headers={"apikey":PUBLISHABLE,"Authorization":"Bearer "+jwt,"Accept-Encoding":"identity"}
+                    if method=="POST":headers.update({"Content-Type":"video/mp4","x-upsert":"false"})
+                    try:return FILM_OPENER.open(Request(SUPABASE+base,data=data,headers=headers,method=method),timeout=25)
+                    except HTTPError as e:raise AccountError(404 if e.code==404 else 409 if e.code==409 else 403 if e.code in (401,403) else 502,"Private video library request failed (HTTP %d)."%e.code)
+                    except (OSError,ValueError):raise AccountError(503,"Private video library unavailable.")
+                def restore_saved(name):
+                    name=object_name(name)
+                    with storage_request(name) as resp:
+                        return cloud_clip.restore_archive(uid,name,resp)
+                if path=="cloud-clip-library" and method=="GET":
+                    return self.response_json(200,{"videos":[{"name":x["name"],"kind":x["name"].split("-",1)[0],"created_at":x.get("created_at")} for x in saved_objects()]})
+                if method!="POST":raise AccountError(405,"Use POST.")
                 body=self.customer_body(4096)
                 try:
-                    result=cloud_clip.submit(uid,body,ROOT) if path=="cloud-clip-submit" else cloud_clip.assemble(uid,body) if path=="cloud-clip-reel" else cloud_clip.job(uid,body.get("receipt"))
+                    if path=="cloud-clip-archive":
+                        name,source=cloud_clip.archive_source(uid,body.get("receipt"))
+                        rows=saved_objects()
+                        if not any(x["name"]==name for x in rows):
+                            if len(rows)>=10:raise AccountError(429,"Private library limit: 10 videos. Download and delete older clips first.")
+                            if not 0<source.stat().st_size<=50*1024*1024:raise AccountError(413,"Video exceeds library size limit.")
+                            with storage_request(name,"POST",source.read_bytes()) as resp:resp.read(65536)
+                        result={"name":name,"kind":name.split("-",1)[0]}
+                    elif path=="cloud-clip-restore":result=restore_saved(body.get("name"))
+                    elif path=="cloud-clip-delete":
+                        name=object_name(body.get("name"))
+                        supa("/storage/v1/object/"+bucket,"DELETE",{"prefixes":[prefix+name]},jwt)
+                        result={"deleted":True}
+                    elif path=="cloud-clip-reel":
+                        names=body.get("names")
+                        if names is not None:
+                            if not isinstance(names,list) or not 2<=len(names)<=3 or any(not isinstance(n,str) or not n.startswith("shot-") for n in names) or len(set(names))!=len(names):raise AccountError(400,"Choose two or three distinct saved shots.")
+                            body={"receipts":[restore_saved(name)["receipt"] for name in names]}
+                        result=cloud_clip.assemble(uid,body)
+                    elif path=="cloud-clip-submit":result=cloud_clip.submit(uid,body,ROOT)
+                    else:result=cloud_clip.job(uid,body.get("receipt"))
                 except cloud_clip.Error as e:raise AccountError(e.status,str(e))
                 return self.response_json(202 if path in ("cloud-clip-submit","cloud-clip-reel") else 200,result)
             if path=="cloud-clip-media" and method=="GET":
