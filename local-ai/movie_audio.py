@@ -14,13 +14,13 @@ def make_score(path,seconds,genre,cues):
         w.setnchannels(1);w.setsampwidth(2);w.setframerate(RATE)
         count=int(seconds*RATE)
         for start in range(0,count,RATE):
-            buffer=bytearray()
+            buffer=bytearray();active=[(when,kind) for when,kind in cues if start/RATE-2<=when<start/RATE+1]
             for i in range(start,min(start+RATE,count)):
                 t=i/RATE
                 envelope=min(1,t*2,max(0,(seconds-t)*2))
                 value=sum(math.sin(2*math.pi*root*f*t+.2*math.sin(t*.7+k)) for k,f in enumerate(intervals))*.018
                 if dark:value+=math.sin(2*math.pi*root*.5*t)*.012
-                for when,kind in cues:
+                for when,kind in active:
                     dt=t-when
                     if kind=="thunder" and 0<=dt<2:value+=(rng.random()*2-1)*.07*math.exp(-dt*2)
                     elif kind=="footstep" and 0<=dt<.15:value+=(rng.random()*2-1)*.045*math.exp(-dt*30)
