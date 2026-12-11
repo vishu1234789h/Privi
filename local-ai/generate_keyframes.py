@@ -29,7 +29,7 @@ def plan_frames(project,reference_manifest):
                        "file":f"scene-{i:04}.png","status":"planned"})
     return result
 
-def generate(frames,model,adapter,weight,out,device,steps,seed):
+def generate(frames,model,adapter,weight,out,device,steps,seed,progress=None):
     import torch
     from PIL import Image
     from diffusers import StableDiffusionXLPipeline
@@ -57,6 +57,7 @@ def generate(frames,model,adapter,weight,out,device,steps,seed):
                            width=1024,height=576,num_inference_steps=steps,guidance_scale=6.5,generator=gen,**kwargs).images[0]
             image.save(tmp,format="PNG");tmp.replace(path)
             f["status"]="generated";f["sha256"]=file_digest(path)
+            if progress:progress(sum(x["status"]=="generated" for x in frames),len(frames))
         finally:tmp.unlink(missing_ok=True)
 
 def main():
