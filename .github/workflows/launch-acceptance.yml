@@ -20,6 +20,8 @@ jobs:
       - run: node tests/cinema-smoke.mjs
       - run: python3 -m pip install Pillow
       - run: python3 local-ai/import_package.py privi-realistic-test-package.json --out test-imported
+      - run: python3 -m py_compile server.py local-ai/generate_keyframes.py local-ai/import_package.py
+      - run: python3 local-ai/generate_keyframes.py test-imported/movie-plan.json --references test-imported/scene-references.json --out test-keyframe-plan --max-shots 48
       - name: Install media inspection utility
         run: |
           if ! command -v ffprobe >/dev/null 2>&1; then
