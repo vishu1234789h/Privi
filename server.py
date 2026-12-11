@@ -305,19 +305,49 @@ class Handler(SimpleHTTPRequestHandler):
                     return self.response_json(200,{"ok":True})
                 return self.response_json(200,{"plan":rows[0]["plan"]})
             if path=="cloud-clip-status" and method=="GET":return self.response_json(200,{"available":bool(owner and cloud_clip.available())})
-            if path in ("cloud-clip-submit","cloud-clip-job") and method=="POST":
+            if path in ("cloud-clip-submit","cloud-clip-job","cloud-clip-reel") and method=="POST":
                 if not owner:raise AccountError(403,"Verified founder required.")
                 body=self.customer_body(4096)
                 try:
-                    result=cloud_clip.submit(uid,body,ROOT) if path=="cloud-clip-submit" else cloud_clip.job(uid,body.get("receipt"))
+                    result=cloud_clip.submit(uid,body,ROOT) if path=="cloud-clip-submit" else cloud_clip.assemble(uid,body) if path=="cloud-clip-reel" else cloud_clip.job(uid,body.get("receipt"))
                 except cloud_clip.Error as e:raise AccountError(e.status,str(e))
-                return self.response_json(202 if path=="cloud-clip-submit" else 200,result)
+                return self.response_json(202 if path in ("cloud-clip-submit","cloud-clip-reel") else 200,result)
             if path=="cloud-clip-media" and method=="GET":
                 if not owner:raise AccountError(403,"Verified founder required.")
                 params=parse_qs(urlsplit(self.path).query);receipt=params.get("receipt",[""])[0]
                 try:r=cloud_clip.job(uid,receipt)
                 except cloud_clip.Error as e:raise AccountError(e.status,str(e))
                 if r.get("status")!="completed":raise AccountError(409,"Movie is not ready.")
+                try:local=cloud_clip.local_media(uid,receipt)
+                except cloud_clip.Error as e:raise AccountError(e.status,str(e))
+                if local:
+                    try:source=local.open("rb")
+                    except OSError:raise AccountError(404,"Video expired")
+                    with source:
+                        size=os.fstat(source.fileno()).st_size
+                        if not 0<size<=50*1024*1024:raise AccountError(502,"Invalid video size")
+                        rh=self.headers.get("Range");start=0;end=size-1
+                        if rh:
+                            match=re.fullmatch(r"bytes=([0-9]{1,12})-([0-9]{0,12})",rh)
+                            if not match:raise AccountError(416,"Invalid media range")
+                            start=int(match.group(1));end=min(size-1,int(match.group(2))) if match.group(2) else size-1
+                            if start>end:raise AccountError(416,"Invalid media range")
+                        remaining=end-start+1
+                        self.send_response(206 if rh else 200)
+                        self.send_header("Content-Type","video/mp4");self.send_header("Content-Length",str(remaining))
+                        self.send_header("Cache-Control","private, no-store");self.send_header("Accept-Ranges","bytes")
+                        if rh:self.send_header("Content-Range",f"bytes {start}-{end}/{size}")
+                        if params.get("download")==["1"]:self.send_header("Content-Disposition",'attachment; filename="privi-reel.mp4"')
+                        self.end_headers();source.seek(start)
+                        try:
+                            while remaining:
+                                block=source.read(min(remaining,65536))
+                                if not block:break
+                                self.wfile.write(block);remaining-=len(block)
+                        except (OSError,TimeoutError):pass
+                        finally:self.close_connection=True
+                    return
+                if not r.get("url"):raise AccountError(404,"Video expired")
                 headers={"Accept-Encoding":"identity"};rh=self.headers.get("Range")
                 if rh:
                     if not re.fullmatch(r"bytes=[0-9]{1,12}-[0-9]{0,12}",rh):raise AccountError(416,"Invalid media range.")
