@@ -3,6 +3,7 @@ import json
 import pathlib
 import sys
 import threading
+from uuid import uuid4
 import unittest
 from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
@@ -74,6 +75,39 @@ class HTTPTests(unittest.TestCase):
     def test_unauthenticated_account_routes(self):
         for path in ["status","drafts","owner-overview","upload-config","render-history"]:
             self.assertEqual(self.request("GET","/api/customer/"+path)[0],401)
+    def test_native_video_api(self):
+        uid,jid,request_id,lease=map(str,(uuid4(),uuid4(),uuid4(),uuid4()))
+        key=f"{uid}/{jid}/{lease}.mp4"
+        headers={"Content-Type":"application/json","X-Privi-Request":"1","Authorization":"Bearer "+"a"*32}
+        owner=True
+        calls=[]
+        def rpc(path,method="GET",data=None,jwt=None):
+            calls.append((path,method,data))
+            if path=="/auth/v1/user":return {"id":uid,"email_confirmed_at":"yes"}
+            if path.endswith("/privi_owner_status"):return owner
+            if path.endswith("/privi_native_video_status"):return True
+            if path.endswith("/privi_submit_native_video"):return jid
+            if path.startswith("/rest/v1/privi_render_jobs?"):
+                self.assertIn("customer_id=eq."+uid,path)
+                return [{"id":jid,"status":"completed","progress":100}]
+            if path.endswith("/privi_native_video_result"):return key
+            if path.startswith("/storage/v1/object/sign/privi-native-renders/"):
+                return {"signedURL":"/object/sign/privi-native-renders/"+key+"?token=test"}
+            raise AssertionError("Unexpected RPC: "+path)
+        with patch.object(server,"supa",side_effect=rpc),patch.object(server,"SUPABASE","https://example.invalid"),patch.object(server,"NATIVE_VIDEO",False):
+            status,_,body=self.request("GET","/api/customer/native-video-status",headers)
+            self.assertEqual(status,200);self.assertFalse(json.loads(body)["available"])
+            self.assertEqual(self.request("POST","/api/customer/native-video-submit",headers,"{}")[0],403)
+        with patch.object(server,"supa",side_effect=rpc),patch.object(server,"SUPABASE","https://example.invalid"),patch.object(server,"NATIVE_VIDEO",True):
+            owner=False
+            self.assertEqual(self.request("POST","/api/customer/native-video-submit",headers,"{}")[0],403)
+            owner=True
+            status,_,body=self.request("POST","/api/customer/native-video-submit",headers,json.dumps({"plan":{"story":"Test"},"request_id":request_id}))
+            self.assertEqual(status,202);self.assertEqual(json.loads(body)["job_id"],jid)
+            status,_,body=self.request("POST","/api/customer/native-video-job",headers,json.dumps({"job_id":jid}))
+            self.assertEqual(status,200);self.assertIn("/storage/v1/object/sign/privi-native-renders/",json.loads(body)["url"])
+            self.assertEqual(self.request("POST","/api/customer/native-video-job",headers,json.dumps({"job_id":"../secret"}))[0],400)
+        self.assertEqual(self.request("GET","/api/customer/native-video-status")[0],401)
     def test_parallel_health_smoke(self):
         with ThreadPoolExecutor(max_workers=8) as pool:
             results=list(pool.map(lambda _:self.request("GET","/api/health")[0],range(24)))
