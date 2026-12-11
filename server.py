@@ -83,17 +83,26 @@ def supa(path,method="GET",data=None,jwt=None):
         raise AccountError(503,"Account database temporarily unavailable.")
 KEY=hmac.new(TOKEN.encode(),b"privi-session-v1",hashlib.sha256).digest()
 LOCK=threading.Lock()
-attempts=[]
+attempts={}
+RATE_WINDOW=300
+RATE_LIMITS={"owner":(12,12),"login":(12,180),"signup":(5,60),"recover":(5,60)}
 def signature(payload): return hmac.new(KEY,payload.encode(),hashlib.sha256).hexdigest()
 def new_session():
     p=str(int(time.time())+8*3600)+"."+secrets.token_hex(24)
     return p+"."+signature(p)
-def allow_attempt():
+def allow_attempt(scope="owner",subject=""):
+    per_subject,global_limit=RATE_LIMITS[scope]
+    key=(scope,hashlib.sha256(subject.strip().casefold().encode()).hexdigest())
+    overall=(scope,"*")
     with LOCK:
         now=time.monotonic()
-        attempts[:]=[t for t in attempts if now-t<300]
-        if len(attempts)>=12:return False
-        attempts.append(now)
+        for k,events in list(attempts.items()):
+            recent=[t for t in events if now-t<RATE_WINDOW]
+            if recent:attempts[k]=recent
+            else:del attempts[k]
+        if len(attempts.get(key,[]))>=per_subject or len(attempts.get(overall,[]))>=global_limit:return False
+        attempts.setdefault(key,[]).append(now)
+        attempts.setdefault(overall,[]).append(now)
         return True
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self,*args,**kwargs):
@@ -162,7 +171,7 @@ class Handler(SimpleHTTPRequestHandler):
         try:
             if method=="POST" and path=="recover":
                 body=self.customer_body();email=normalize_account_email(body.get("email",""))
-                if not allow_attempt():raise AccountError(429,"Too many recovery attempts. Try again later.")
+                if not allow_attempt("recover",email):raise AccountError(429,"Too many recovery attempts. Try again later.")
                 try:supa("/auth/v1/recover?"+urlencode({"redirect_to":"https://privi-cinema-demo.onrender.com/account.html"}),"POST",{"email":email.strip()})
                 except AccountError as e:
                     if e.status==429 or e.status>=500:raise
@@ -182,6 +191,7 @@ class Handler(SimpleHTTPRequestHandler):
                 email=normalize_account_email(body.get("email",""));password=body.get("password","")
                 if not isinstance(password,str) or not 8<=len(password.encode("utf-8"))<=72:
                     raise AccountError(400,"Enter a password of 8 to 72 UTF-8 bytes. Do not use an SMTP key.")
+                if not allow_attempt(path,email):raise AccountError(429,"Too many attempts. Try again later.")
                 if path=="signup":
                     supa("/auth/v1/signup?"+urlencode({"redirect_to":"https://privi-cinema-demo.onrender.com/account.html"}),"POST",{"email":email.strip(),"password":password})
                     return self.response_json(200,{"ok":True})
@@ -306,8 +316,9 @@ class Handler(SimpleHTTPRequestHandler):
         except Exception:return self.response_json(503,{"error":"Account service unavailable."})
     def do_HEAD(self):
         path=urlsplit(self.path).path
-        if path in STATIC_PATHS or path in ("/","/membership.html","/icon.webp","/api/health"):
-            return self.do_GET()
+        if path in ("/film-studio.html","/classic-studio.html") and not CREATOR:return self.send_error(503,"Creator not yet enabled")
+        if path in STATIC_PATHS:return super().do_HEAD()
+        if path in ("/","/membership.html","/icon.webp","/api/health"):return self.do_GET()
         return self.response_json(405,{"error":"HEAD not supported for this resource."})
     def do_GET(self):
         path=urlsplit(self.path).path
