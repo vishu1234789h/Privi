@@ -15,6 +15,7 @@ EMAIL=os.environ.get("PRIVI_OWNER_EMAIL","").strip().lower()
 CREATOR=os.environ.get("PRIVI_CREATOR_ENABLED","0")=="1"
 SUPABASE=os.environ.get("PRIVI_SUPABASE_URL","").rstrip("/")
 PUBLISHABLE=os.environ.get("PRIVI_SUPABASE_PUBLISHABLE_KEY","")
+NATIVE_VIDEO=os.environ.get("PRIVI_NATIVE_VIDEO_ENABLED","0")=="1"
 SALES=False # Legacy ₹99 checkout retired; new plan entitlements are not yet implemented.
 STREAMING=os.environ.get("PRIVI_STREAMING_ENABLED","0")=="1"
 UPI=os.environ.get("PRIVI_UPI_ID","")
@@ -250,6 +251,32 @@ class Handler(SimpleHTTPRequestHandler):
                     supa(target,"DELETE",jwt=jwt)
                     return self.response_json(200,{"ok":True})
                 return self.response_json(200,{"plan":rows[0]["plan"]})
+            if method=="GET" and path=="native-video-status":
+                return self.response_json(200,{"available":bool(NATIVE_VIDEO and owner and rpc("privi_native_video_status") is True)})
+            if method=="POST" and path=="native-video-submit":
+                if not NATIVE_VIDEO or not owner:raise AccountError(403,"Native video pilot is closed.")
+                body=self.customer_body(260000);p=body.get("plan");request_id=body.get("request_id","")
+                if not isinstance(p,dict) or not isinstance(request_id,str) or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",request_id,re.I):raise AccountError(400,"Invalid movie request.")
+                j=rpc("privi_submit_native_video",{"p_plan":p,"p_request":request_id})
+                if not isinstance(j,str) or not re.fullmatch(r"[0-9a-f-]{36}",j,re.I):raise AccountError(502,"Invalid render receipt.")
+                return self.response_json(202,{"job_id":j})
+            if method=="POST" and path=="native-video-job":
+                if not NATIVE_VIDEO or not owner:raise AccountError(403,"Native video pilot is closed.")
+                body=self.customer_body();j=body.get("job_id","")
+                if not isinstance(j,str) or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",j,re.I):raise AccountError(400,"Invalid job.")
+                rows=supa("/rest/v1/privi_render_jobs?"+urlencode({"select":"id,status,progress","id":"eq."+j,"customer_id":"eq."+uid,"limit":"1"}),jwt=jwt) or []
+                if not rows:raise AccountError(404,"Movie job unavailable.")
+                result=rows[0]
+                if result["status"]=="completed":
+                    key=rpc("privi_native_video_result",{"p_job":j})
+                    if not isinstance(key,str) or not re.fullmatch(re.escape(uid)+"/"+re.escape(j)+r"/[0-9a-f-]{36}\.mp4",key,re.I):raise AccountError(404,"Native movie unavailable.")
+                    signed=supa("/storage/v1/object/sign/privi-native-renders/"+quote(key,safe="/"),"POST",{"expiresIn":900},jwt)
+                    rel=(signed or {}).get("signedURL","")
+                    if rel.startswith("/object/sign/privi-native-renders/"):url=SUPABASE+"/storage/v1"+rel
+                    elif rel.startswith("/storage/v1/object/sign/privi-native-renders/"):url=SUPABASE+rel
+                    else:raise AccountError(502,"Could not authorize movie playback.")
+                    result.update(url=url,expires_in=900)
+                return self.response_json(200,result)
             if method=="GET" and path=="render-history":
                 params={"select":"id,title,duration_minutes,status,progress,created_at,finished_at,refunded","customer_id":"eq."+uid,"order":"created_at.desc","limit":"50"}
                 jobs=supa("/rest/v1/privi_render_jobs?"+urlencode(params),jwt=jwt) or []
@@ -335,7 +362,7 @@ class Handler(SimpleHTTPRequestHandler):
             if asset:return self.response(200,asset[0],asset[1])
             return self.response_json(503,{"error":"Reference temporarily unavailable."})
         if path=="/api/health":
-            return self.response_json(200,{"status":"ok","version":"realistic-preview-34","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
+            return self.response_json(200,{"status":"ok","version":"native-speaking-video-35","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
         if path in ("/film-studio.html","/classic-studio.html") and not CREATOR:return self.send_error(503,"Creator not yet enabled")
         if path=="/api/session":return self.response_json(200,self.session())
         if path=="/api/catalog":return self.response_json(200,[])
