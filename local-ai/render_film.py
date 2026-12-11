@@ -7,11 +7,26 @@ def read_project(path):
     p=json.loads(path.read_text(encoding="utf-8"))
     raw=p.get("story","").strip()
     if not raw or len(raw)>35000:raise ValueError("Story must contain 1 to 35000 characters")
-    cast=", ".join(CAST[i] for i in p.get("cast",[]) if type(i) is int and 0<=i<len(CAST))
-    cast=(cast+" "+str(p.get("custom",""))[:300]).strip()
-    chunks=[]; words=raw.split()
-    for i in range(0,len(words),35):chunks.append(" ".join(words[i:i+35]))
-    prompts=[{"narration":c,"prompt":"Photorealistic fictional cinematic "+str(p.get("genre","Horror"))[:30]+". Consistent cast: "+cast+". Show this scene visually: "+c} for c in chunks]
+    if p.get("version")==2 and isinstance(p.get("scenes"),list) and p["scenes"]:
+        characters=p.get("characters",[])
+        if not isinstance(characters,list) or len(characters)>20 or len(p["scenes"])>3000:raise ValueError("Invalid movie plan")
+        def clean(x,n=400):return str(x or "").replace("\\n"," ").strip()[:n]
+        cast="; ".join(", ".join(clean(c.get(k),100) for k in ("name","role","age","face","skin","eyes","hair","build","height","clothes","notes") if c.get(k)) for c in characters if isinstance(c,dict))
+        prompts=[]
+        for scene in p["scenes"]:
+            if not isinstance(scene,dict):raise ValueError("Invalid scene")
+            action=clean(scene.get("text"),2500)
+            if not action:raise ValueError("Empty scene")
+            speaker=clean(scene.get("speaker"),60) or "Narrator"
+            dialogue=clean(scene.get("voiceLine"),1000)
+            actor=next((c for c in characters if isinstance(c,dict) and c.get("name")==speaker),{})
+            prompts.append({"narration":dialogue or action,"speaker":speaker,"voice_style":actor.get("voiceStyle",p.get("narrator")),"voice_language":actor.get("voiceLanguage",p.get("lang")),"target_seconds":scene.get("durationSeconds"),"background":clean(scene.get("background")),"music":p.get("music"),"prompt":"Photorealistic fictional cinematic "+clean(p.get("genre"),40)+". Cast continuity references: "+cast+". Location: "+clean(scene.get("background"))+". Lighting and weather: "+clean(scene.get("detail"))+". Camera: "+clean(scene.get("shot"))+". Visual treatment: "+clean(p.get("visualTreatment"))+". Action: "+action})
+    else:
+        cast=", ".join(CAST[i] for i in p.get("cast",[]) if type(i) is int and 0<=i<len(CAST))
+        cast=(cast+" "+str(p.get("custom",""))[:300]).strip()
+        chunks=[]; words=raw.split()
+        for i in range(0,len(words),35):chunks.append(" ".join(words[i:i+35]))
+        prompts=[{"narration":c,"prompt":"Photorealistic fictional cinematic "+str(p.get("genre","Horror"))[:30]+". Consistent cast: "+cast+". Show this scene visually: "+c} for c in chunks]
     return p,prompts
 def main():
     a=argparse.ArgumentParser()
@@ -31,6 +46,7 @@ def main():
     (out/"shot-plan.json").write_text(json.dumps(shots,ensure_ascii=False,indent=2),encoding="utf-8")
     print(len(shots),"shots planned; all story text preserved. Target minutes:",p.get("length"))
     if not args.render:return
+    print("Experimental local renderer: per-character voices, lip-sync, target runtime and actor consistency are not guaranteed. A supplied voice sample applies to all narration.")
     if len(shots)>args.max_shots:raise SystemExit("Shot count exceeds limit; explicitly increase --max-shots or split project.")
     if not args.wan or not args.weights:raise SystemExit("Install Wan and supply --wan and --weights.")
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):raise SystemExit("Install FFmpeg and ffprobe.")
