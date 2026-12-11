@@ -18,6 +18,12 @@ jobs:
           const html=fs.readFileSync('public/film-studio.html','utf8');
           const scripts=[...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map(m=>m[1]).filter(s=>s.trim());
           for(const s of scripts) new vm.Script(s);
+          const account=fs.readFileSync('public/account.html','utf8');
+          const accountScripts=[...account.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map(m=>m[1]).filter(s=>s.trim());
+          assert.ok(accountScripts.length);
+          for(const s of accountScripts) new vm.Script(s);
+          assert.ok(account.includes('await api("reset-password",{password:p},"POST",recoveryToken)'));
+          assert.ok(account.indexOf('if(fragment.has("error")||linkQuery.has("error"))authLinkNotice=') < account.indexOf('else if(fragment.get("type")==="recovery")'));
           const script=scripts.find(s=>s.includes('function finishRecording'));
           assert.ok(script);
           const fn=script.split('\n').find(l=>l.startsWith('function finishRecording('));
