@@ -31,7 +31,11 @@ def supa(path,method="GET",data=None,jwt=None):
     except HTTPError as exc:
         code=exc.code
         if code==429:raise AccountError(429,"Too many attempts. Try again later.")
-        if path.startswith("/auth/v1/"):raise AccountError(401 if code in (400,401,403,422) else 502,"Authentication failed. Check credentials, email confirmation or account eligibility.")
+        if path.startswith("/auth/v1/"):
+            if path.startswith("/auth/v1/signup"):
+                if code>=500:raise AccountError(502,"Registration email service failed. Check SMTP settings and try again.")
+                raise AccountError(400,"Registration rejected. Check email, password requirements, or use Forgot password if already registered.")
+            raise AccountError(401 if code in (400,401,403,422) else 502,"Sign-in failed. Create an account and verify your email first, or check your password.")
         raise AccountError(403 if code in (400,401,403,409,422) else 502,"Database request rejected. Check account permissions or payment reference.")
     except (URLError,TimeoutError,ValueError):
         raise AccountError(503,"Account database temporarily unavailable.")
@@ -123,7 +127,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if not isinstance(email,str) or not isinstance(password,str) or not 3<=len(email)<=254 or not 8<=len(password)<=128 or "@" not in email:
                     raise AccountError(400,"Enter a valid email and a password of at least eight characters.")
                 if path=="signup":
-                    supa("/auth/v1/signup","POST",{"email":email,"password":password})
+                    supa("/auth/v1/signup?"+urlencode({"redirect_to":"https://privi-cinema-demo.onrender.com/account.html"}),"POST",{"email":email.strip(),"password":password})
                     return self.response_json(200,{"ok":True})
                 j=supa("/auth/v1/token?grant_type=password","POST",{"email":email,"password":password})
                 if not j.get("access_token") or not (j.get("user") or {}).get("email_confirmed_at"):
@@ -249,7 +253,7 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_response(302);self.send_header("Location","/account.html#plans");self.send_header("Cache-Control","no-store");self.end_headers();return
         if path.startswith("/api/customer/"):return self.customer(path.removeprefix("/api/customer/"),"GET")
         if path=="/api/health":
-            return self.response_json(200,{"status":"ok","version":"free-studio-13","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
+            return self.response_json(200,{"status":"ok","version":"signup-feedback-14","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
         if path in ("/film-studio.html","/classic-studio.html") and not CREATOR:return self.send_error(503,"Creator not yet enabled")
         if path=="/api/session":return self.response_json(200,self.session())
         if path=="/api/catalog":return self.response_json(200,[])
