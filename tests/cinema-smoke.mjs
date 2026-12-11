@@ -1,0 +1,62 @@
+// Real Chromium integration smoke test, no customer records or AI service calls.
+import {chromium} from "playwright";
+import assert from "node:assert/strict";
+import {readFile,stat} from "node:fs/promises";
+import {createServer} from "node:http";
+import {resolve,extname,basename} from "node:path";
+const root=resolve("public"),mime={".html":"text/html",".js":"application/javascript",".webp":"image/webp",".png":"image/png",".json":"application/json"};
+const server=createServer(async(req,res)=>{
+ try{
+  const path=resolve(root,"."+new URL(req.url,"http://localhost").pathname);
+  if(!path.startsWith(root+"/"))throw Error("Invalid path");
+  const bytes=await readFile(path);res.writeHead(200,{"Content-Type":mime[extname(path)]||"application/octet-stream"});res.end(bytes);
+ }catch{res.writeHead(404);res.end("Not found")}
+});
+await new Promise(r=>server.listen(0,"127.0.0.1",r));
+const browser=await chromium.launch({headless:true,args:["--use-angle=swiftshader","--enable-unsafe-swiftshader","--autoplay-policy=no-user-gesture-required"]});
+try{
+ const page=await browser.newPage({viewport:{width:390,height:844}});
+ const errors=[];page.on("pageerror",e=>errors.push(String(e)));
+ page.on("dialog",d=>d.accept());
+ await page.route("https://cdn.jsdelivr.net/npm/three@0.180.0/build/**",async route=>{
+  const name=basename(new URL(route.request().url()).pathname);
+  if(!/^three(?:\.module|\.core)?\.js$/.test(name))return route.abort();
+  await route.fulfill({status:200,contentType:"application/javascript",headers:{"Access-Control-Allow-Origin":"*"},body:await readFile(resolve("node_modules/three/build",name),"utf8")});
+ });
+ await page.goto("http://127.0.0.1:"+server.address().port+"/film-studio.html");
+ await page.locator("#title").fill("Integration test");
+ await page.locator("#story").fill("Scene 1: Forest\nArjun: Hello, Meera.\nMeera: Hello, Arjun.");
+ await page.locator("#analyse").click();
+ assert.equal(await page.locator("#names input").count(),2);
+ await page.locator("#castNext").click();
+ assert.equal(await page.locator("#looks > .panel").count(),2);
+ await page.getByRole("button",{name:"Preview this 3D actor",exact:true}).first().click();
+ await page.waitForFunction(()=>[...document.querySelectorAll("#looks canvas")].some(c=>!c.hidden),{},{timeout:30000});
+ await page.locator('[data-step="2"] [data-next]').click();
+ await page.locator("#language").selectOption("kn-IN");
+ assert.equal(await page.locator("#narrator").inputValue(),"8");
+ await page.locator("#language").selectOption("en-IN");
+ await page.locator('[data-step="3"] [data-next]').click();
+ assert.match(await page.locator("#sceneCount").textContent(),/2 scenes/);
+ // Attach a test tone, not synthesized speech, to exercise actual audio decoding.
+ const rate=16000,n=rate,buf=Buffer.alloc(44+n*2);buf.write("RIFF",0);buf.writeUInt32LE(buf.length-8,4);buf.write("WAVEfmt ",8);buf.writeUInt32LE(16,16);buf.writeUInt16LE(1,20);buf.writeUInt16LE(1,22);buf.writeUInt32LE(rate,24);buf.writeUInt32LE(rate*2,28);buf.writeUInt16LE(2,32);buf.writeUInt16LE(16,34);buf.write("data",36);buf.writeUInt32LE(n*2,40);for(let i=0;i<n;i++)buf.writeInt16LE(Math.round(4000*Math.sin(i*2*Math.PI*220/rate)),44+i*2);
+ for(let i=0;i<2;i++){await page.locator("#sceneSelect").selectOption(String(i));await page.locator('#sceneEditor input[type="file"][accept="audio/*"]').setInputFiles({name:"test-tone.wav",mimeType:"audio/wav",buffer:buf});}
+ await page.locator("#music").selectOption("none");
+ await page.locator('[data-step="4"] [data-next]').click();
+ assert.match(await page.locator("#movieReadiness").textContent(),/2 \/ 2 scenes have attached audio/);
+ await page.locator("#previewMode").selectOption("short");
+ await page.locator("#quality").selectOption("480");
+ await page.locator("#previewCinema").click();
+ await page.waitForFunction(()=>document.querySelector("#cinemaStatus").textContent.includes("preview completed"),{},{timeout:45000});
+ // Use a short test-only duration to exercise the real encoder, not an entire minute.
+ await page.evaluate(()=>{let s=document.querySelector("#length");s.add(new Option("Test only","0.1"));s.value="0.1"});
+ await page.locator("#exportCinema").click();
+ await page.waitForFunction(()=>!document.querySelector("#download").hidden,{},{timeout:45000});
+ assert.equal(await page.locator("#finishedMovie").isVisible(),true);
+ const size=await page.evaluate(async()=>{let r=await fetch(document.querySelector("#download").href);return (await r.blob()).size});
+ assert.ok(size>1000,"Expected a nonempty encoded video");
+ await page.waitForFunction(()=>document.querySelector("#finishedMovie").readyState>=1,{},{timeout:15000});
+ const download=page.waitForEvent("download");await page.locator("#download").click();const video=await download;await video.saveAs("privi-smoke-test."+ (video.suggestedFilename().endsWith(".mp4")?"mp4":"webm"));
+ assert.deepEqual(errors,[],"Unexpected page JavaScript errors");
+ console.log("PASS: screenplay, cast, WebGL actor, language, scene upload, real-time 3D preview, video recording, metadata playback and download. Test-tone audio only.");
+}finally{await browser.close();await new Promise(r=>server.close(r))}
