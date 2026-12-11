@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import {readFile,stat} from "node:fs/promises";
 import {createServer} from "node:http";
 import {resolve,extname,basename} from "node:path";
-const root=resolve("public"),mime={".html":"text/html",".js":"application/javascript",".webp":"image/webp",".png":"image/png",".json":"application/json"};
+const root=resolve("public"),mime={".html":"text/html",".js":"application/javascript",".webp":"image/webp",".png":"image/png",".json":"application/json",".svg":"image/svg+xml",".css":"text/css"};
 const server=createServer(async(req,res)=>{
  try{
   const path=resolve(root,"."+new URL(req.url,"http://localhost").pathname);
@@ -70,6 +70,13 @@ try{
  // Public beta entry point must not require account registration.
  await page.goto("http://127.0.0.1:"+server.address().port+"/account.html");
  assert.equal(await page.getByRole("link",{name:"Try free movie studio"}).getAttribute("href"),"/film-studio.html");
+ await page.locator('header img[src="/brand.svg"]').waitFor();
+ await page.waitForFunction(()=>document.querySelector('header img').naturalWidth>0);
+ assert.equal(await page.locator(".privi-hero h1").innerText(),"Your story.\nYour cinema.");
+ assert.equal(await page.locator(".hero-tags li").count(),4);
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),"Mobile horizontal overflow");
+ await page.screenshot({path:"privi-cinematic-home.png",fullPage:true});
+
  assert.deepEqual(errors,[],"Unexpected page JavaScript errors");
  console.log("PASS: screenplay, cast, WebGL actor, language, scene upload, real-time 3D preview, video recording, metadata playback and download. Test-tone audio only.");
 }finally{await browser.close();await new Promise(r=>server.close(r))}
