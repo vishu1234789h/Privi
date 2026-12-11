@@ -184,7 +184,7 @@ class Handler(SimpleHTTPRequestHandler):
             raise AccountError(403,"Native film engine is closed.")
         uuid=r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
         asset=r"(?:cast/[a-f0-9]{20}-[a-f0-9]{8}-full-body-neutral-[0-9]+\.png|scenes/scene-[0-9]{4}\.png|video/clip-[0-9]{4}\.mp4|movie\.mp4)"
-        if method=="GET":allowed=path=="capabilities" or re.fullmatch("projects/"+uuid+"(?:/assets/"+asset+")?",path)
+        if method=="GET":allowed=path in ("capabilities","projects") or re.fullmatch("projects/"+uuid+"(?:/assets/"+asset+")?",path)
         else:allowed=path=="projects" or re.fullmatch("projects/"+uuid+"/(?:cast|approve-cast|scenes|approve-scenes|video|render)",path)
         if not allowed:raise AccountError(404,"Unknown film operation.")
         headers={"Authorization":"Bearer "+FILM_TOKEN,"X-Privi-User":uid,"Content-Type":"application/json","Accept-Encoding":"identity"}
@@ -415,7 +415,7 @@ class Handler(SimpleHTTPRequestHandler):
             if asset:return self.response(200,asset[0],asset[1])
             return self.response_json(503,{"error":"Reference temporarily unavailable."})
         if path=="/api/health":
-            return self.response_json(200,{"status":"ok","version":"realistic-film-engine-36","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
+            return self.response_json(200,{"status":"ok","version":"automatic-film-workflow-37","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
         if path in ("/film-studio.html","/classic-studio.html") and not CREATOR:return self.send_error(503,"Creator not yet enabled")
         if path=="/api/session":return self.response_json(200,self.session())
         if path=="/api/catalog":return self.response_json(200,[])
