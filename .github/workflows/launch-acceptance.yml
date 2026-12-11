@@ -1,7 +1,7 @@
 name: PRIVI Launch Acceptance
 on:
   push:
-    branches: [main, 'fix/launch-reliability-27', 'fix/cinematic-brand-30', 'fix/long-screenplay-31']
+    branches: [main, 'fix/launch-reliability-27', 'fix/cinematic-brand-30', 'fix/long-screenplay-31', 'fix/realistic-cast-workflow-32']
   pull_request:
     branches: [main]
 permissions:
@@ -18,6 +18,8 @@ jobs:
       - run: npm install --no-save --package-lock=false playwright@1.51.1 three@0.180.0
       - run: npx playwright install --with-deps chromium
       - run: node tests/cinema-smoke.mjs
+      - run: python3 -m pip install Pillow
+      - run: python3 local-ai/import_package.py privi-realistic-test-package.json --out test-imported
       - name: Install media inspection utility
         run: |
           if ! command -v ffprobe >/dev/null 2>&1; then
