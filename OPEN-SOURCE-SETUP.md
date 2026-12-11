@@ -14,3 +14,22 @@ The online cinema remains on free Render hosting. It does not run large AI model
 
 ## Persistent membership database
 Connect a dedicated free Supabase project. Apply database/001_memberships.sql to a new empty project. It creates customer-isolated payment requests and memberships and an atomic, service-role-only approval function. Do not run on an unrelated project. Free projects may pause after inactivity. Before payments can be accepted, configure and test customer authentication, server-side RPC integration, owner-only approval, actual bank-credit matching, private media streaming, backups, refund handling, and privacy/terms. The migration alone does not activate payments. Never store service keys, personal voice samples, or transaction data in GitHub. Do not accept payments until the paid content is available and the complete flow is verified.
+
+
+## Named Indian speech and soundtrack (V12)
+
+The optional local runner now supports 18 documented named Indic Parler-TTS speaker choices. Accept the access conditions at https://huggingface.co/ai4bharat/indic-parler-tts using your own Hugging Face account, authenticate locally using the official Hugging Face CLI, and install the library following that model card. Never commit your token. For actual synthesis, use a compatible machine; do not install the model on the free Render service. Write dialogue in its intended language; no automatic translation.
+
+List available options without loading model weights:
+
+    python local-ai/indic_voices.py --list
+
+Local synthesis example (requires model access and dependencies):
+
+    python local-ai/indic_voices.py --voice 4 --text "नमस्ते, यह मेरी कहानी है।" --out voice.wav
+
+Use a saved guided movie plan and your installed Wan model:
+
+    python local-ai/render_film.py privi-movie-plan.json --render --wan /path/to/Wan2.2 --weights /path/to/weights --indic --bgm /path/to/licensed-music.wav --max-shots 12
+
+The 12-shot cap is an example, not a guaranteed one-minute movie. For a longer plan explicitly adjust the compute cap. The renderer uses each scene's saved voice index, renders clips, and mixes an optional soundtrack. It does not guarantee lip-sync, actor identity or exact movie length. The web app still uses device speech previews and illustrated storyboard export; this runner has not been executed against the actual model weights in the hosted environment. No paid services are enabled.
