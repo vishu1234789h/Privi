@@ -1,12 +1,39 @@
 """PRIVI free pilot: owner login and public illustrated cinema. No live billing or paid AI."""
-import os,json,pathlib,time,secrets,hmac,hashlib,re,base64,threading
+import os,json,pathlib,time,secrets,hmac,hashlib,re,base64,threading,datetime
 from http.server import ThreadingHTTPServer,SimpleHTTPRequestHandler
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlencode, quote
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
 from http.cookies import SimpleCookie
 ROOT=pathlib.Path(__file__).resolve().parent/"public"
 TOKEN=os.environ.get("PRIVI_OWNER_TOKEN","")
 EMAIL=os.environ.get("PRIVI_OWNER_EMAIL","").strip().lower()
 CREATOR=os.environ.get("PRIVI_CREATOR_ENABLED","0")=="1"
+SUPABASE=os.environ.get("PRIVI_SUPABASE_URL","").rstrip("/")
+PUBLISHABLE=os.environ.get("PRIVI_SUPABASE_PUBLISHABLE_KEY","")
+SALES=os.environ.get("PRIVI_UPI_ENABLED","0")=="1"
+UPI=os.environ.get("PRIVI_UPI_ID","")
+class AccountError(Exception):
+    def __init__(self,status,message):
+        super().__init__(message);self.status=status
+def supa(path,method="GET",data=None,jwt=None):
+    if not SUPABASE.startswith("https://") or not PUBLISHABLE:
+        raise AccountError(503,"Account database is not configured.")
+    headers={"apikey":PUBLISHABLE,"Content-Type":"application/json","Accept":"application/json"}
+    if jwt:headers["Authorization"]="Bearer "+jwt
+    req=Request(SUPABASE+path,data=json.dumps(data).encode() if data is not None else None,headers=headers,method=method)
+    try:
+        with urlopen(req,timeout=15) as resp:
+            raw=resp.read(1024*1024+1)
+            if len(raw)>1024*1024:raise AccountError(502,"Database response too large.")
+            return json.loads(raw) if raw else None
+    except HTTPError as exc:
+        code=exc.code
+        if code==429:raise AccountError(429,"Too many attempts. Try again later.")
+        if path.startswith("/auth/v1/"):raise AccountError(401 if code in (400,401,403,422) else 502,"Authentication failed. Check credentials, email confirmation or account eligibility.")
+        raise AccountError(403 if code in (400,401,403,409,422) else 502,"Database request rejected. Check account permissions or payment reference.")
+    except (URLError,TimeoutError,ValueError):
+        raise AccountError(503,"Account database temporarily unavailable.")
 KEY=hmac.new(TOKEN.encode(),b"privi-session-v1",hashlib.sha256).digest()
 LOCK=threading.Lock()
 attempts=[]
@@ -50,10 +77,72 @@ class Handler(SimpleHTTPRequestHandler):
         if self.command!="HEAD":self.wfile.write(data)
     def response_json(self,status,value,cookie=None):
         self.response(status,json.dumps(value).encode(),"application/json",cookie)
+    def customer_body(self):
+        try:
+            n=int(self.headers.get("Content-Length","0"))
+            if not 0<n<=4096:raise ValueError()
+            body=json.loads(self.rfile.read(n))
+            if not isinstance(body,dict):raise ValueError()
+            return body
+        except (ValueError,TypeError,OverflowError):raise AccountError(400,"Invalid request.")
+    def customer_jwt(self):
+        token=self.headers.get("Authorization","")
+        if not token.startswith("Bearer ") or not 20<len(token)<8192 or not re.fullmatch(r"[A-Za-z0-9_.-]+",token[7:]):
+            raise AccountError(401,"Sign in first.")
+        return token[7:]
+    def customer(self,path,method):
+        try:
+            if method=="POST" and path in ("login","signup"):
+                body=self.customer_body()
+                email=body.get("email","");password=body.get("password","")
+                if not isinstance(email,str) or not isinstance(password,str) or not 3<=len(email)<=254 or not 8<=len(password)<=128 or "@" not in email:
+                    raise AccountError(400,"Enter a valid email and a password of at least eight characters.")
+                if path=="signup":
+                    supa("/auth/v1/signup","POST",{"email":email,"password":password})
+                    return self.response_json(200,{"ok":True})
+                j=supa("/auth/v1/token?grant_type=password","POST",{"email":email,"password":password})
+                if not j.get("access_token") or not (j.get("user") or {}).get("email_confirmed_at"):
+                    raise AccountError(401,"Verify your email before signing in.")
+                return self.response_json(200,{"access_token":j["access_token"],"user":{"id":j["user"]["id"]}})
+            jwt=self.customer_jwt()
+            u=supa("/auth/v1/user",jwt=jwt)
+            if not u or not u.get("id") or not u.get("email_confirmed_at"):raise AccountError(401,"Verified account required.")
+            uid=u["id"]
+            def rpc(name,data=None):
+                return supa("/rest/v1/rpc/"+name,"POST",data or {},jwt)
+            owner=rpc("privi_owner_status") is True
+            sales=SALES and bool(UPI) and rpc("privi_sales_status") is True
+            if method=="GET" and path=="status":
+                member=supa("/rest/v1/privi_memberships?"+urlencode({"select":"valid_until","customer_id":"eq."+uid,"limit":"1"}),jwt=jwt) or []
+                active=bool(member and datetime.datetime.fromisoformat(member[0]["valid_until"])>datetime.datetime.now(datetime.timezone.utc))
+                request_filter={"select":"id,utr,status,submitted_at","customer_id":"eq."+uid,"order":"submitted_at.desc","limit":"50"}
+                requests=supa("/rest/v1/privi_payment_requests?"+urlencode(request_filter),jwt=jwt) or []
+                queue=supa("/rest/v1/privi_payment_requests?"+urlencode({"select":"id,utr,status,submitted_at","status":"eq.pending","order":"submitted_at.asc","limit":"50"}),jwt=jwt) if owner else []
+                return self.response_json(200,{"email":u.get("email"),"owner":owner,"active":active or owner,"valid_until":member[0]["valid_until"] if member else None,"sales_open":sales,"upi_id":UPI if sales else None,"requests":requests,"queue":queue})
+            if method=="POST" and path=="logout":
+                self.customer_body()
+                supa("/auth/v1/logout","POST",{},jwt)
+                return self.response_json(200,{"ok":True})
+            if method=="POST" and path=="submit":
+                if not sales or owner:raise AccountError(403,"Membership payments are not open.")
+                body=self.customer_body();utr=body.get("utr","")
+                if not isinstance(utr,str) or not re.fullmatch(r"[A-Z0-9]{10,35}",utr.strip().upper()):raise AccountError(400,"Invalid transaction reference.")
+                result=rpc("privi_customer_submit",{"p_utr":utr.strip().upper()})
+                return self.response_json(200,{"id":result})
+            if method=="POST" and path=="review":
+                if not owner:raise AccountError(403,"Founder account required.")
+                body=self.customer_body()
+                if not isinstance(body.get("id"),str) or not re.fullmatch(r"[0-9a-fA-F-]{36}",body["id"]) or type(body.get("approve")) is not bool:raise AccountError(400,"Invalid review.")
+                result=rpc("privi_owner_review",{"p_id":body["id"],"p_approve":body["approve"]})
+                return self.response_json(200,{"valid_until":result})
+            return self.response_json(404,{"error":"Unknown account action."})
+        except AccountError as e:return self.response_json(e.status,{"error":str(e)})
+        except Exception:return self.response_json(503,{"error":"Account service unavailable."})
     def do_GET(self):
         path=urlsplit(self.path).path
+        if path.startswith("/api/customer/"):return self.customer(path.removeprefix("/api/customer/"),"GET")
         if path=="/api/health":
-            return self.response_json(200,{"status":"ok","version":"public-creator-3","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR})
+            return self.response_json(200,{"status":"ok","version":"public-creator-4","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE)})
         if path=="/film-studio.html" and not CREATOR:return self.send_error(503,"Creator not yet enabled")
         if path=="/api/session":return self.response_json(200,self.session())
         if path=="/api/catalog":return self.response_json(200,[])
@@ -63,13 +152,14 @@ class Handler(SimpleHTTPRequestHandler):
             m=re.search(r'data:image/webp;base64,([A-Za-z0-9+/=]+)',(ROOT/"index.html").read_text())
             if m:return self.response(200,base64.b64decode(m.group(1)),"image/webp")
         if path.startswith("/api/"):return self.response_json(503,{"error":"This feature is not available on the free pilot."})
-        if path not in ("/","/index.html","/privacy.html","/manifest.json","/sw.js","/membership.html","/film-studio.html"):
+        if path not in ("/","/index.html","/privacy.html","/manifest.json","/sw.js","/membership.html","/film-studio.html","/account.html"):
             self.send_error(404);return
         super().do_GET()
     def do_POST(self):
         path=urlsplit(self.path).path
         if self.headers.get("X-Privi-Request")!="1" or self.headers.get("Sec-Fetch-Site") not in (None,"same-origin","none"):
             return self.response_json(403,{"error":"Invalid request origin."})
+        if path.startswith("/api/customer/"):return self.customer(path.removeprefix("/api/customer/"),"POST")
         if path=="/api/logout":
             return self.response_json(200,{"ok":True},"privi_owner=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict")
         if path!="/api/login":
