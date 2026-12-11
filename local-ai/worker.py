@@ -15,6 +15,7 @@ import threading
 import time
 
 SCRIPT=pathlib.Path(__file__).resolve().parent/"render_film.py"
+SPEAKING_SCRIPT=SCRIPT.with_name("native_speaking_movie.py")
 
 class LeaseLost(RuntimeError):pass
 
@@ -97,6 +98,9 @@ def process_job(queue,storage,bucket,row,args):
                      "--wan",str(args.wan),"--weights",str(args.weights),"--indic",
                      "--voice-device",args.voice_device,"--max-shots",str(args.max_shots),
                      "--resolution",args.resolution]
+            if plan.get("nativeSpeakingVideo") is True:
+                if not getattr(args,"s2v_weights",None):raise RuntimeError("Speaking video engine is not configured")
+                command=[sys.executable,str(SPEAKING_SCRIPT),str(project),"--out",str(out),"--wan",str(args.wan),"--weights",str(args.s2v_weights),"--voice-device",args.voice_device]
             run_render(command,lease,args.timeout)
             lease.progress=90
             movie=out/"privi-cinematic.mp4"
@@ -140,6 +144,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--wan",type=pathlib.Path,required=True)
     p.add_argument("--weights",type=pathlib.Path,required=True)
+    p.add_argument("--s2v-weights",type=pathlib.Path,help="Installed Wan2.2 S2V checkpoint")
     p.add_argument("--voice-device",choices=["cpu","cuda"],default="cpu")
     p.add_argument("--resolution",choices=["720p","1080p","4k"],default="720p")
     p.add_argument("--max-shots",type=int,default=12)
@@ -158,6 +163,9 @@ def main():
     if not dsn or not bucket:p.error("Worker database connection and private bucket must be configured")
     import torch
     if not torch.cuda.is_available():p.error("CUDA GPU unavailable; no jobs claimed")
+    if args.s2v_weights:
+        args.s2v_weights=args.s2v_weights.resolve()
+        if not args.s2v_weights.is_dir():p.error("Speaking-video checkpoint missing")
     import boto3
     from botocore.config import Config
     storage=boto3.client("s3",endpoint_url=os.environ.get("PRIVI_WORKER_S3_ENDPOINT") or None,
