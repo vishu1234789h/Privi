@@ -11,7 +11,7 @@ EMAIL=os.environ.get("PRIVI_OWNER_EMAIL","").strip().lower()
 CREATOR=os.environ.get("PRIVI_CREATOR_ENABLED","0")=="1"
 SUPABASE=os.environ.get("PRIVI_SUPABASE_URL","").rstrip("/")
 PUBLISHABLE=os.environ.get("PRIVI_SUPABASE_PUBLISHABLE_KEY","")
-SALES=os.environ.get("PRIVI_UPI_ENABLED","0")=="1"
+SALES=False # Legacy ₹99 checkout retired; new plan entitlements are not yet implemented.
 STREAMING=os.environ.get("PRIVI_STREAMING_ENABLED","0")=="1"
 UPI=os.environ.get("PRIVI_UPI_ID","")
 class AccountError(Exception):
@@ -88,6 +88,11 @@ class Handler(SimpleHTTPRequestHandler):
         except (ValueError,TypeError,OverflowError):raise AccountError(400,"Invalid request.")
     def customer_jwt(self):
         token=self.headers.get("Authorization","")
+        if not token:
+            try:
+                c=SimpleCookie(self.headers.get("Cookie",""))
+                if "privi_customer" in c:token="Bearer "+c["privi_customer"].value
+            except Exception:pass
         if not token.startswith("Bearer ") or not 20<len(token)<8192 or not re.fullmatch(r"[A-Za-z0-9_.-]+",token[7:]):
             raise AccountError(401,"Sign in first.")
         return token[7:]
@@ -104,7 +109,12 @@ class Handler(SimpleHTTPRequestHandler):
                 j=supa("/auth/v1/token?grant_type=password","POST",{"email":email,"password":password})
                 if not j.get("access_token") or not (j.get("user") or {}).get("email_confirmed_at"):
                     raise AccountError(401,"Verify your email before signing in.")
-                return self.response_json(200,{"access_token":j["access_token"],"user":{"id":j["user"]["id"]}})
+                ttl=max(1,min(int(j.get("expires_in",3600)),3600))
+                return self.response_json(200,{"user":{"id":j["user"]["id"]}},"privi_customer="+j["access_token"]+"; Path=/; Max-Age="+str(ttl)+"; Secure; HttpOnly; SameSite=Strict")
+            if method=="POST" and path=="logout":
+                try:supa("/auth/v1/logout","POST",{},self.customer_jwt())
+                except AccountError:pass
+                return self.response_json(200,{"ok":True},"privi_customer=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict")
             jwt=self.customer_jwt()
             u=supa("/auth/v1/user",jwt=jwt)
             if not u or not u.get("id") or not u.get("email_confirmed_at"):raise AccountError(401,"Verified account required.")
@@ -123,9 +133,12 @@ class Handler(SimpleHTTPRequestHandler):
                 requests=supa("/rest/v1/privi_payment_requests?"+urlencode(request_filter),jwt=jwt) or []
                 queue=supa("/rest/v1/privi_payment_requests?"+urlencode({"select":"id,utr,status,submitted_at","status":"eq.pending","order":"submitted_at.asc","limit":"50"}),jwt=jwt) if owner else []
                 return self.response_json(200,{"email":u.get("email"),"owner":owner,"active":active or owner,"valid_until":member[0]["valid_until"] if member else None,"sales_open":sales,"upi_id":UPI if sales else None,"requests":requests,"queue":queue})
+            if method=="GET" and path=="owner-overview":
+                if not owner:raise AccountError(403,"Founder account required.")
+                return self.response_json(200,rpc("privi_owner_overview"))
             if method=="GET" and path=="upload-config":
                 if not owner:raise AccountError(403,"Founder account required.")
-                return self.response_json(200,{"url":SUPABASE,"publishable_key":PUBLISHABLE,"user_id":uid,"max_bytes":52428800})
+                return self.response_json(200,{"url":SUPABASE,"publishable_key":PUBLISHABLE,"user_id":uid,"max_bytes":52428800,"upload_token":jwt})
             if method=="POST" and path=="register-film":
                 if not owner:raise AccountError(403,"Founder account required.")
                 body=self.customer_body()
@@ -183,9 +196,13 @@ class Handler(SimpleHTTPRequestHandler):
         return super().do_HEAD()
     def do_GET(self):
         path=urlsplit(self.path).path
+        if path=="/":
+            self.send_response(302);self.send_header("Location","/account.html");self.send_header("Cache-Control","no-store");self.end_headers();return
+        if path=="/membership.html":
+            self.send_response(302);self.send_header("Location","/account.html#plans");self.send_header("Cache-Control","no-store");self.end_headers();return
         if path.startswith("/api/customer/"):return self.customer(path.removeprefix("/api/customer/"),"GET")
         if path=="/api/health":
-            return self.response_json(200,{"status":"ok","version":"guided-creator-8","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
+            return self.response_json(200,{"status":"ok","version":"login-first-9","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
         if path in ("/film-studio.html","/classic-studio.html") and not CREATOR:return self.send_error(503,"Creator not yet enabled")
         if path=="/api/session":return self.response_json(200,self.session())
         if path=="/api/catalog":return self.response_json(200,[])
