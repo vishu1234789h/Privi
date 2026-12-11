@@ -16,6 +16,7 @@ jobs:
       - run: python3 tests/payment_webhooks.py
       - run: python3 tests/render_worker.py
       - run: python3 tests/native_speaking_video.py
+      - run: python3 tests/http_security.py
   postgres:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
