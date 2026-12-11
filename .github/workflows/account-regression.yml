@@ -1,0 +1,66 @@
+name: PRIVI Account Regression
+on:
+  push:
+    branches: [main, 'fix/sector-01-auth-reliability']
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  account:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Account validation and recovery regression
+        run: |
+          python3 -m py_compile server.py
+          python3 - <<'PY'
+          import unittest
+          from unittest.mock import Mock, patch
+          import server
+
+          class AccountTests(unittest.TestCase):
+              def call(self, route, data, upstream=None, error=None):
+                  h = object.__new__(server.Handler)
+                  h.customer_body = Mock(return_value=data)
+                  h.response_json = Mock()
+                  with patch.object(server, "allow_attempt", return_value=True), patch.object(server, "supa", return_value=upstream, side_effect=error) as s:
+                      h.customer(route, "POST")
+                      return h.response_json.call_args.args, s.call_args
+
+              def test_email_validation(self):
+                  self.assertEqual(server.normalize_account_email("  user@example.org  "), "user@example.org")
+                  for bad in (None, 123, "x@@example.org", "a b@example.org", "a@b\n.com", "@example.org"):
+                      with self.subTest(bad=bad), self.assertRaises(server.AccountError):
+                          server.normalize_account_email(bad)
+
+              def test_invalid_email_never_calls_provider(self):
+                  response, call = self.call("login", {"email":"a@@b", "password":"password123"})
+                  self.assertEqual(response[0], 400)
+                  self.assertIsNone(call)
+
+              def test_recovery_generic_on_unknown_account(self):
+                  response, _ = self.call("recover", {"email":"user@example.org"}, error=server.AccountError(401, "denied"))
+                  self.assertEqual(response, (200, {"ok":True}))
+
+              def test_recovery_provider_outage_or_throttle(self):
+                  for status in (429, 502, 503):
+                      response, _ = self.call("recover", {"email":"user@example.org"}, error=server.AccountError(status, "unavailable"))
+                      self.assertEqual(response[0], status)
+
+              def test_login_verified_and_secure_cookie(self):
+                  token = "test_token_header.test_payload.test_signature"
+                  response, call = self.call("login", {"email":" user@example.org ", "password":"password123"}, {"user":{"id":"sample","email_confirmed_at":"now"}, "access_token":token, "expires_in":7200})
+                  self.assertEqual(response[0], 200)
+                  self.assertEqual(call.args[2]["email"], "user@example.org")
+                  for attr in ("Max-Age=3600", "Secure", "HttpOnly", "SameSite=Strict"):
+                      self.assertIn(attr, response[2])
+                  self.assertNotIn(token, str(response[1]))
+
+              def test_unverified_or_malformed_login(self):
+                  for upstream, expected in [(None,502), ({"user":{}},401), ({"user":{"id":"sample","email_confirmed_at":"now"},"access_token":"bad"},502), ({"user":{"id":"sample","email_confirmed_at":"now"},"access_token":"test_token_header.test_payload.test_signature","expires_in":0},502)]:
+                      response, _ = self.call("login", {"email":"user@example.org","password":"password123"}, upstream)
+                      self.assertEqual(response[0], expected)
+
+          unittest.main(verbosity=2)
+          PY
