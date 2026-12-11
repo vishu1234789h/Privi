@@ -20,7 +20,7 @@ def read_project(path):
             speaker=clean(scene.get("speaker"),60) or "Narrator"
             dialogue=clean(scene.get("voiceLine"),1000)
             actor=next((c for c in characters if isinstance(c,dict) and c.get("name")==speaker),{})
-            prompts.append({"narration":dialogue or action,"speaker":speaker,"voice_style":actor.get("voiceStyle",p.get("narrator")),"voice_language":actor.get("voiceLanguage",p.get("lang")),"target_seconds":scene.get("durationSeconds"),"background":clean(scene.get("background")),"music":p.get("music"),"prompt":"Photorealistic fictional cinematic "+clean(p.get("genre"),40)+". Cast continuity references: "+cast+". Location: "+clean(scene.get("background"))+". Lighting and weather: "+clean(scene.get("detail"))+". Camera: "+clean(scene.get("shot"))+". Visual treatment: "+clean(p.get("visualTreatment"))+". Action: "+action})
+            prompts.append({"narration":dialogue or action,"speaker":speaker,"voice_style":actor.get("voiceStyle",p.get("narrator")),"voice_index":actor.get("voice",p.get("narratorIndex")),"voice_language":actor.get("voiceLanguage",p.get("lang")),"target_seconds":scene.get("durationSeconds"),"background":clean(scene.get("background")),"music":p.get("music"),"prompt":"Photorealistic fictional cinematic "+clean(p.get("genre"),40)+". Cast continuity references: "+cast+". Location: "+clean(scene.get("background"))+". Lighting and weather: "+clean(scene.get("detail"))+". Camera: "+clean(scene.get("shot"))+". Visual treatment: "+clean(p.get("visualTreatment"))+". Action: "+action})
     else:
         cast=", ".join(CAST[i] for i in p.get("cast",[]) if type(i) is int and 0<=i<len(CAST))
         cast=(cast+" "+str(p.get("custom",""))[:300]).strip()
@@ -36,6 +36,8 @@ def main():
     a.add_argument("--weights",type=pathlib.Path,help="Wan2.2-TI2V-5B weights")
     a.add_argument("--reference-image",type=pathlib.Path,help="Optional authorized fictional character reference")
     a.add_argument("--voice",type=pathlib.Path,help="Your own voice sample")
+    a.add_argument("--indic",action="store_true",help="Generate individual dialogue with local Indic Parler-TTS")
+    a.add_argument("--bgm",type=pathlib.Path,help="Optional licensed soundtrack file")
     a.add_argument("--consent",action="store_true",help="Confirm permission to synthesize this voice")
     a.add_argument("--language",choices=["en","hi"],default="en")
     a.add_argument("--voice-device",choices=["cpu","cuda"],default="cpu")
@@ -46,14 +48,27 @@ def main():
     (out/"shot-plan.json").write_text(json.dumps(shots,ensure_ascii=False,indent=2),encoding="utf-8")
     print(len(shots),"shots planned; all story text preserved. Target minutes:",p.get("length"))
     if not args.render:return
-    print("Experimental local renderer: per-character voices, lip-sync, target runtime and actor consistency are not guaranteed. A supplied voice sample applies to all narration.")
+    print("Experimental local renderer: target runtime, lip-sync and actor consistency are not guaranteed. Named Indic voices require model access; a supplied cloned voice sample applies to all narration.")
     if len(shots)>args.max_shots:raise SystemExit("Shot count exceeds limit; explicitly increase --max-shots or split project.")
     if not args.wan or not args.weights:raise SystemExit("Install Wan and supply --wan and --weights.")
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):raise SystemExit("Install FFmpeg and ffprobe.")
+    if args.indic and args.voice:raise SystemExit("Select either named Indic voices or a single authorized cloned voice.")
+    if args.bgm and not args.bgm.is_file():raise SystemExit("Soundtrack file not found.")
     if args.voice and (not args.consent or not args.voice.is_file()):raise SystemExit("Voice sample and consent required.")
     wan=args.wan.resolve();weights=args.weights.resolve()
     if not (wan/"generate.py").is_file() or not weights.is_dir():raise SystemExit("Wan installation or weights missing.")
     if args.reference_image and not args.reference_image.is_file():raise SystemExit("Reference image not found.")
+    if args.indic:
+        from indic_voices import IndicVoiceEngine,choose
+        import torch
+        engine=IndicVoiceEngine(args.voice_device)
+        for i,shot in enumerate(shots):
+            index=shot.get("voice_index")
+            if type(index) is not int or not 0<=index<18:index=choose(shot.get("voice_style"),shot.get("voice_language") or p.get("lang","en-IN"))
+            engine.synthesize(shot["narration"],index,out/f"voice-{i:04}.wav")
+            print(f"Speech {i+1}/{len(shots)} ready",flush=True)
+        del engine
+        if torch.cuda.is_available():torch.cuda.empty_cache()
     if args.voice:
         import torch,torchaudio
         if args.language=="en":
@@ -75,13 +90,21 @@ def main():
         cmd=[sys.executable,wan/"generate.py","--task","ti2v-5B","--size","1280*704","--ckpt_dir",weights,"--offload_model","True","--convert_model_dtype","--t5_cpu","--prompt",shot["prompt"],"--save_file",video]
         if args.reference_image:cmd+=["--image",args.reference_image.resolve()]
         run(cmd,cwd=wan)
-        if args.voice:
+        if args.voice or args.indic:
             audio=out/f"voice-{i:04}.wav"
             duration=float(subprocess.check_output(["ffprobe","-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",str(audio)],text=True))
             run(["ffmpeg","-y","-stream_loop","-1","-i",video,"-i",audio,"-t",str(duration),"-map","0:v:0","-map","1:a:0","-vf","scale=1280:704:force_original_aspect_ratio=decrease,pad=1280:704:(ow-iw)/2:(oh-ih)/2,fps=24","-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac","-ar","48000","-ac","2",final])
         else:run(["ffmpeg","-y","-i",video,"-an","-vf","scale=1280:704:force_original_aspect_ratio=decrease,pad=1280:704:(ow-iw)/2:(oh-ih)/2,fps=24","-c:v","libx264","-pix_fmt","yuv420p",final])
         segments.append(final)
+        print(f"Rendered clip {i+1}/{len(shots)}",flush=True)
     listing=out/"concat.txt";listing.write_text("".join("file '"+x.name+"'\n" for x in segments),encoding="utf-8")
     run(["ffmpeg","-y","-f","concat","-safe","1","-i",listing,"-c","copy",out/"privi-cinematic.mp4"])
+    if args.bgm:
+        original=out/"privi-cinematic.mp4";mixed=out/"privi-cinematic-mixed.mp4"
+        if args.voice or args.indic:
+            run(["ffmpeg","-y","-i",original,"-stream_loop","-1","-i",args.bgm.resolve(),"-filter_complex","[1:a]volume=0.13[music];[0:a][music]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]","-map","0:v:0","-map","[a]","-c:v","copy","-c:a","aac","-shortest",mixed])
+        else:
+            run(["ffmpeg","-y","-i",original,"-stream_loop","-1","-i",args.bgm.resolve(),"-map","0:v:0","-map","1:a:0","-af","volume=0.25","-c:v","copy","-c:a","aac","-shortest",mixed])
+        print("Created",mixed)
     print("Created",out/"privi-cinematic.mp4")
 if __name__=="__main__":main()
