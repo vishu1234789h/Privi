@@ -57,6 +57,19 @@ try{
  assert.ok(size>1000,"Expected a nonempty encoded video");
  await page.waitForFunction(()=>document.querySelector("#finishedMovie").readyState>=1,{},{timeout:15000});
  const download=page.waitForEvent("download");await page.locator("#download").click();const video=await download;await video.saveAs("privi-smoke-test."+ (video.suggestedFilename().endsWith(".mp4")?"mp4":"webm"));
+ // The previous recording must survive a later preview.
+ const recorded=await page.locator("#download").getAttribute("href");
+ await page.locator("#previewCinema").click();
+ await page.waitForFunction(()=>document.querySelector("#cinemaStatus").textContent.includes("preview completed"),{},{timeout:45000});
+ assert.equal(await page.locator("#download").getAttribute("href"),recorded);
+ // Invalid saved data must not overwrite the currently open project.
+ await page.evaluate(()=>{const p=getPlan();p.characters[0]=null;try{restoreMovie(p);throw Error("unexpected success")}catch(e){if(!e.message.includes("invalid characters"))throw e}if(document.querySelector("#title").value!=="Integration test")throw Error("project overwritten")});
+ // Restore valid plan and reconcile invalid speaker names.
+ await page.evaluate(()=>{const p=getPlan();p.scenes[0].speaker="Missing cast";restoreMovie(p);if(scenes[0].speaker!=="Narrator")throw Error("speaker not reconciled")});
+ assert.equal(await page.locator("#names input").count(),2);
+ // Public beta entry point must not require account registration.
+ await page.goto("http://127.0.0.1:"+server.address().port+"/account.html");
+ assert.equal(await page.getByRole("link",{name:"Try free movie studio"}).getAttribute("href"),"/film-studio.html");
  assert.deepEqual(errors,[],"Unexpected page JavaScript errors");
  console.log("PASS: screenplay, cast, WebGL actor, language, scene upload, real-time 3D preview, video recording, metadata playback and download. Test-tone audio only.");
 }finally{await browser.close();await new Promise(r=>server.close(r))}
