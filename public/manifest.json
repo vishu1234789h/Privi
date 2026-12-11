@@ -1,1 +1,17 @@
-{"name":"PRIVI Cinema","short_name":"PRIVI","start_url":"/","display":"standalone","background_color":"#160f24","theme_color":"#160f24","icons":[{"src":"/icon.webp","sizes":"any","type":"image/webp","purpose":"any"}],"id":"/"}
+{
+  "name": "PRIVI Cinema",
+  "short_name": "PRIVI",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#090b16",
+  "theme_color": "#090b16",
+  "icons": [
+    {
+      "src": "/brand.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "id": "/"
+}
