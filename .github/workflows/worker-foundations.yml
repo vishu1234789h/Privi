@@ -1,7 +1,7 @@
 name: PRIVI Worker and Webhook Foundations
 on:
   push:
-    branches: [main, 'fix/worker-and-webhook-foundations-29']
+    branches: [main, 'fix/worker-and-webhook-foundations-29', 'fix/native-speaking-video-35']
   pull_request:
     branches: [main]
 permissions:
@@ -15,6 +15,7 @@ jobs:
       - run: python3 -m py_compile payments/webhooks.py local-ai/worker.py
       - run: python3 tests/payment_webhooks.py
       - run: python3 tests/render_worker.py
+      - run: python3 tests/native_speaking_video.py
   postgres:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
