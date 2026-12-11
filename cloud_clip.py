@@ -187,25 +187,47 @@ def cleanup(now):
         if JOBS[old]["status"] not in ("queued","running") and now-JOBS[old]["created"]>86400:
             (MEDIA/(old+".mp4")).unlink(missing_ok=True)
             del JOBS[old]
+def render_reel(sources,dest):
+    with tempfile.TemporaryDirectory(prefix="privi-reel-") as tmp:
+        folder=pathlib.Path(tmp)
+        for i,source in enumerate(sources):
+            target=folder/("shot%d.mp4"%i)
+            run_ff([FFMPEG,"-v","error","-y","-threads","1","-i",str(source),"-map","0:v:0","-map","0:a:0","-vf","scale=576:1024:force_original_aspect_ratio=increase,crop=576:1024,setsar=1,fps=24","-c:v","libx264","-threads","1","-preset","veryfast","-crf","23","-pix_fmt","yuv420p","-c:a","aac","-ar","48000","-ac","2","-af","apad","-shortest",str(target)],120)
+        listing=folder/"shots.txt"
+        listing.write_text("".join("file 'shot%d.mp4'\n"%i for i in range(len(sources))))
+        run_ff([FFMPEG,"-v","error","-y","-f","concat","-safe","1","-i",str(listing),"-c","copy","-movflags","+faststart",str(dest)],60)
+        if not 0<dest.stat().st_size<=50*1024*1024:raise Error(502,"Reel exceeds export limit")
 def reel_worker(jid,ids):
     try:
         set_job(jid,status="running",stage="Assembling selected shots in 9:16")
-        with tempfile.TemporaryDirectory(prefix="privi-reel-") as tmp:
-            folder=pathlib.Path(tmp)
-            for i,src in enumerate(ids):
-                source=MEDIA/(src+".mp4")
-                target=folder/("shot%d.mp4"%i)
-                run_ff([FFMPEG,"-v","error","-y","-threads","1","-i",str(source),"-map","0:v:0","-map","0:a:0","-vf","scale=576:1024:force_original_aspect_ratio=increase,crop=576:1024,setsar=1,fps=24","-c:v","libx264","-threads","1","-preset","veryfast","-crf","23","-pix_fmt","yuv420p","-c:a","aac","-ar","48000","-ac","2","-af","apad","-shortest",str(target)],120)
-            listing=folder/"shots.txt"
-            listing.write_text("".join("file 'shot%d.mp4'\n"%i for i in range(len(ids))))
-            dest=MEDIA/(jid+".mp4")
-            run_ff([FFMPEG,"-v","error","-y","-f","concat","-safe","1","-i",str(listing),"-c","copy","-movflags","+faststart",str(dest)],60)
-            if not 0<dest.stat().st_size<=50*1024*1024:raise Error(502,"Reel exceeds export limit")
-            set_job(jid,status="completed",stage="Vertical reel ready",local=True,kind="reel")
+        render_reel([MEDIA/(src+".mp4") for src in ids],MEDIA/(jid+".mp4"))
+        set_job(jid,status="completed",stage="Vertical reel ready",local=True,kind="reel")
         LOG.info("Reel assembly completed")
     except Exception as e:
         (MEDIA/(jid+".mp4")).unlink(missing_ok=True)
         set_job(jid,status="failed",error=str(e) if isinstance(e,Error) else "Reel assembly failed")
+def smoke_check():
+    # Isolated technical test only; no GPU requests, user data, or sample output in the app.
+    LOG.info("PRIVI renderer capabilities ffmpeg=%s ffprobe=%s",bool(FFMPEG),bool(FFPROBE))
+    if not FFMPEG or not FFPROBE:return
+    try:
+        with tempfile.TemporaryDirectory(prefix="privi-smoke-") as tmp:
+            root=pathlib.Path(tmp)
+            paths=[]
+            for i in range(2):
+                p=root/("source%d.mp4"%i)
+                run_ff([FFMPEG,"-v","error","-y","-f","lavfi","-i","testsrc2=size=96x160:rate=24","-f","lavfi","-i","sine=frequency=440:sample_rate=16000","-t","1.5","-c:v","libx264","-threads","1","-pix_fmt","yuv420p","-c:a","aac","-shortest",str(p)],30)
+                inspect_clip(p)
+                paths.append(p)
+            dest=root/"result.mp4"
+            render_reel(paths,dest)
+            info=json.loads(run_ff([FFPROBE,"-v","error","-show_entries","stream=codec_type,width,height:format=duration","-of","json",str(dest)],30))
+            streams=info["streams"]
+            if not any(x.get("codec_type")=="video" and x.get("width")==576 and x.get("height")==1024 for x in streams):raise Error(502,"Invalid reel dimensions")
+            if not any(x.get("codec_type")=="audio" for x in streams) or float(info["format"]["duration"])<2.7:raise Error(502,"Invalid reel audio or duration")
+        LOG.info("PRIVI renderer smoke test PASSED: two moving audio test clips assembled to vertical MP4")
+    except Exception as e:
+        LOG.warning("PRIVI renderer smoke test FAILED: %s",str(e) if isinstance(e,Error) else type(e).__name__)
 def assemble(uid,body):
     if not available() or not FFMPEG or not FFPROBE:raise Error(503,"Reel renderer unavailable")
     receipts=body.get("receipts")
@@ -331,3 +353,6 @@ def job(uid,receipt):
         if not j:raise Error(404,"Clip expired or server restarted. Start a new clip.")
         result={k:v for k,v in j.items() if k!="created"}
     return result
+
+if ENABLED:
+    threading.Thread(target=smoke_check,daemon=True).start()
