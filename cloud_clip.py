@@ -7,7 +7,7 @@ from urllib.parse import urlsplit,quote
 from urllib.request import Request,build_opener,HTTPRedirectHandler
 from urllib.error import HTTPError
 SPACE="https://alexnasa-ovi-zerogpu.hf.space"
-ENDPOINT="/gradio_api/call/generate_scene"
+SCENE_SPACE="https://black-forest-labs-flux-2-klein-4b.hf.space"
 KEY=os.environ.get("HF_TOKEN","").strip()
 ENABLED=os.environ.get("PRIVI_CLOUD_CLIP_ENABLED","0")=="1"
 OWNER_KEY=os.environ.get("PRIVI_OWNER_TOKEN","")
@@ -24,7 +24,7 @@ OPENER=build_opener(NoRedirect())
 def available():
     return ENABLED and KEY.startswith("hf_") and len(OWNER_KEY)>=24
 def request(url,method="GET",data=None,content_type="application/json",accept="application/json",timeout=30):
-    if not (url.startswith(SPACE+"/") or url=="https://huggingface.co/api/whoami-v2"):
+    if not (url.startswith(SPACE+"/") or url.startswith(SCENE_SPACE+"/") or url=="https://huggingface.co/api/whoami-v2"):
         raise Error(502,"Invalid inference endpoint")
     auth="Authorization" if url=="https://huggingface.co/api/whoami-v2" else "X-HF-Authorization"
     req=Request(url,headers={auth:"Bearer "+KEY,"Content-Type":content_type,"Accept":accept,"User-Agent":"PRIVI-ZeroGPU/2"},data=data,method=method)
@@ -75,64 +75,99 @@ def output_url(data):
     return media_url(url)
 def set_job(jid,**values):
     with LOCK:JOBS[jid].update(values)
-def worker(jid,img,prompt):
+def upload_image(space,img,name,mime):
+    boundary="privi"+uuid.uuid4().hex
+    prefix=("--"+boundary+"\r\nContent-Disposition: form-data; name=\"files\"; filename=\""+name+"\"\r\nContent-Type: "+mime+"\r\n\r\n").encode()
+    upload=prefix+img+("\r\n--"+boundary+"--\r\n").encode()
+    files=json_request(space+"/gradio_api/upload","POST",upload,"multipart/form-data; boundary="+boundary)
+    if not isinstance(files,list) or not files or not isinstance(files[0],str) or not files[0].startswith("/") or len(files[0])>2048:raise Error(502,"Reference upload failed")
+    return {"path":files[0],"orig_name":name,"mime_type":mime,"meta":{"_type":"gradio.FileData"}}
+def run_queue(space,api,make_data,jid,stage):
+    config=json_request(space+"/config")
+    deps=config.get("dependencies",[]) if isinstance(config,dict) else []
+    dep=next((d for d in deps if isinstance(d,dict) and d.get("api_name")==api),None)
+    if not dep or type(dep.get("id")) is not int:raise Error(502,stage+": API schema unavailable")
+    inputs=dep.get("inputs",[])
+    data=make_data(len(inputs))
+    if len(data)!=len(inputs):raise Error(502,stage+": API schema changed")
+    session=uuid.uuid4().hex
+    payload=json.dumps({"data":data,"fn_index":dep["id"],"session_hash":session}).encode()
+    result=json_request(space+"/gradio_api/queue/join","POST",payload)
+    event=result.get("event_id","") if isinstance(result,dict) else ""
+    if not isinstance(event,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",event):raise Error(502,stage+": no queue receipt")
+    deadline=time.monotonic()+900
+    with request(space+"/gradio_api/queue/data?session_hash="+session,accept="text/event-stream",timeout=120) as stream:
+        parts=[]
+        while time.monotonic()<deadline:
+            line=stream.readline(1024*1024+1)
+            if not line:break
+            if len(line)>1024*1024:raise Error(502,"Invalid inference event")
+            line=line.decode("utf-8").rstrip("\r\n")
+            if line.startswith("data:"):
+                parts.append(line[5:].lstrip())
+                if sum(map(len,parts))>1024*1024:raise Error(502,"Invalid inference event")
+            elif not line and parts:
+                message=json.loads("\n".join(parts));parts=[]
+                if not isinstance(message,dict) or message.get("event_id") not in (None,event):continue
+                kind=message.get("msg")
+                if kind in ("process_starts","process_generating","progress"):set_job(jid,status="running",stage=stage)
+                if kind=="process_completed" and message.get("success") is True:
+                    output=message.get("output") or {}
+                    if not isinstance(output.get("data"),list):raise Error(502,stage+": empty result")
+                    return output["data"]
+                if kind in ("process_completed","unexpected_error","queue_full","server_stopped"):
+                    detail=json.dumps(message.get("output") or message.get("message") or message).lower()
+                    if any(word in detail for word in ("quota","gpu time","credit","rate limit","duration")):raise Error(429,stage+": free GPU quota unavailable. No paid fallback.")
+                    if any(word in detail for word in ("moderation","blocked","content filter")):raise Error(400,stage+": provider content filter rejected the request.")
+                    if any(word in detail for word in ("login","log in","authentication","unauthorized","sign in")):raise Error(403,stage+": authentication rejected.")
+                    if kind=="queue_full" or any(word in detail for word in ("gpu","cuda","memory","capacity","busy")):raise Error(503,stage+": GPU unavailable or overloaded.")
+                    if any(word in detail for word in ("image","filepath","file data","validation","argument")):raise Error(502,stage+": provider rejected input format.")
+                    raise Error(502,stage+": generation failed at provider.")
+    raise Error(502,stage+": queue ended without result")
+def scene_image(data):
+    if not data or not isinstance(data[0],dict):raise Error(502,"FLUX returned no scene image")
+    value=data[0]
+    url=value.get("url")
+    if not url and isinstance(value.get("path"),str):url=SCENE_SPACE+"/gradio_api/file="+quote(value["path"],safe="/")
+    if isinstance(url,str) and url.startswith(("/gradio_api/file=","/file=")):url=SCENE_SPACE+url
+    if not isinstance(url,str) or len(url)>4096:raise Error(502,"Invalid scene image URL")
+    p=urlsplit(url)
+    if p.scheme!="https" or p.netloc!=urlsplit(SCENE_SPACE).netloc or p.fragment or not p.path.startswith(("/gradio_api/file=","/file=")):raise Error(502,"Invalid scene image host")
+    with request(url,accept="image/*",timeout=60) as response:
+        raw=response.read(8*1024*1024+1)
+    if not 0<len(raw)<=8*1024*1024:raise Error(502,"Invalid scene image size")
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):return raw,"scene.png","image/png"
+    if raw.startswith(b"\xff\xd8"):return raw,"scene.jpg","image/jpeg"
+    if raw.startswith(b"RIFF") and raw[8:12]==b"WEBP":return raw,"scene.webp","image/webp"
+    raise Error(502,"Provider did not return an image")
+def worker(jid,img,scene_prompt,motion_prompt):
     try:
         check_free_account()
-        boundary="privi"+uuid.uuid4().hex
-        prefix=("--"+boundary+"\r\nContent-Disposition: form-data; name=\"files\"; filename=\"reference.png\"\r\nContent-Type: image/png\r\n\r\n").encode()
-        upload=prefix+img+("\r\n--"+boundary+"--\r\n").encode()
-        files=json_request(SPACE+"/gradio_api/upload","POST",upload,"multipart/form-data; boundary="+boundary)
-        if not isinstance(files,list) or not files or not isinstance(files[0],str) or not files[0].startswith("/") or len(files[0])>2048:raise Error(502,"Reference upload failed")
-        reference={"path":files[0],"orig_name":"reference.png","mime_type":"image/png","meta":{"_type":"gradio.FileData"}}
-        config=json_request(SPACE+"/config")
-        deps=config.get("dependencies",[]) if isinstance(config,dict) else []
-        dep=next((d for d in deps if isinstance(d,dict) and d.get("api_name")=="generate_scene"),None)
-        if not dep or type(dep.get("id")) is not int or len(dep.get("inputs",[])) not in (3,4):
-            raise Error(502,"Ovi API schema changed; generation disabled until adapter is updated")
-        session=uuid.uuid4().hex
-        data=[prompt,20,reference]
-        if len(dep["inputs"])==4:data.append(None)  # Gradio session State
-        payload=json.dumps({"data":data,"fn_index":dep["id"],"session_hash":session}).encode()
-        result=json_request(SPACE+"/gradio_api/queue/join","POST",payload)
-        event=result.get("event_id","") if isinstance(result,dict) else ""
-        if not isinstance(event,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",event):raise Error(502,"Space returned no queue receipt")
-        deadline=time.monotonic()+900
-        with request(SPACE+"/gradio_api/queue/data?session_hash="+session,accept="text/event-stream",timeout=120) as stream:
-            parts=[]
-            while time.monotonic()<deadline:
-                line=stream.readline(1024*1024+1)
-                if not line:break
-                if len(line)>1024*1024:raise Error(502,"Invalid inference event")
-                line=line.decode("utf-8").rstrip("\r\n")
-                if line.startswith("data:"):
-                    parts.append(line[5:].lstrip())
-                    if sum(map(len,parts))>1024*1024:raise Error(502,"Invalid inference event")
-                elif not line and parts:
-                    message=json.loads("\n".join(parts));parts=[]
-                    if not isinstance(message,dict) or message.get("event_id") not in (None,event):continue
-                    kind=message.get("msg")
-                    if kind in ("process_starts","process_generating","progress"):set_job(jid,status="running")
-                    if kind=="process_completed" and message.get("success") is True:
-                        output=message.get("output") or {}
-                        url=output_url(output.get("data"))
-                        set_job(jid,status="completed",url=url)
-                        return
-                    if kind in ("process_completed","unexpected_error","queue_full","server_stopped"):
-                        detail=json.dumps(message.get("output") or message.get("message") or message).lower()
-                        if any(word in detail for word in ("quota","gpu time","credit","rate limit")):raise Error(429,"Free ZeroGPU quota unavailable. No paid fallback.")
-                        if any(word in detail for word in ("duration","maximum allowed","illegal duration")):raise Error(503,"Ovi requests more GPU time per clip than this account allows.")
-                        if any(word in detail for word in ("login","log in","authentication","unauthorized","sign in")):raise Error(403,"Ovi rejected Hugging Face authentication.")
-                        if kind=="queue_full" or any(word in detail for word in ("gpu","cuda","memory","capacity","busy")):raise Error(503,"Ovi GPU is unavailable or overloaded. No paid fallback.")
-                        if any(word in detail for word in ("image","filepath","file data","validation","argument")):raise Error(502,"Ovi rejected the image or input format.")
-                        LOG.info("Ovi queue failed: %s",kind)
-                        raise Error(502,"Ovi Space returned a generation error without a recognized cause. No paid fallback.")
-        raise Error(502,"Space queue ended without a completed MP4")
+        set_job(jid,status="running",stage="Generating scene, costume and expression (FLUX)")
+        ref=upload_image(SCENE_SPACE,img,"reference.png","image/png")
+        def flux_inputs(n):
+            if n!=10:raise Error(502,"FLUX API schema changed")
+            return [scene_prompt,[{"image":ref,"caption":None}],"Distilled (4 steps)",42,False,576,1024,4,1.0,False]
+        result=run_queue(SCENE_SPACE,"infer",flux_inputs,jid,"Generating scene, costume and expression (FLUX)")
+        frame,name,mime=scene_image(result)
+        if frame==img:raise Error(502,"Scene model returned the original portrait; video generation stopped")
+        set_job(jid,status="running",stage="Animating the scene and generating speech (Ovi)")
+        ref=upload_image(SPACE,frame,name,mime)
+        def ovi_inputs(n):
+            if n not in (3,4):raise Error(502,"Ovi API schema changed")
+            data=[motion_prompt,25,ref]
+            if n==4:data.append(None)
+            return data
+        result=run_queue(SPACE,"generate_scene",ovi_inputs,jid,"Animating the scene and generating speech (Ovi)")
+        url=output_url(result)
+        set_job(jid,status="completed",stage="Clip ready for playback and quality review",url=url)
+        LOG.info("Cinematic two-stage job completed")
     except Error as e:
-        LOG.info("ZeroGPU job failed: %s",str(e))
+        LOG.info("Cinematic job failed: %s",str(e))
         set_job(jid,status="failed",error=str(e))
     except Exception as e:
-        LOG.warning("ZeroGPU job failed: %s",type(e).__name__)
-        set_job(jid,status="failed",error="Hugging Face request failed; no automatic retry")
+        LOG.warning("Cinematic job failed: %s",type(e).__name__)
+        set_job(jid,status="failed",error="Generation request failed; no automatic retry")
 def submit(uid,body,root):
     if not available():raise Error(503,"Free ZeroGPU inference is not enabled")
     if body.get("accept_cost") is not True and body.get("accept_free_quota") is not True:raise Error(400,"Approve use of free GPU quota first")
@@ -144,7 +179,12 @@ def submit(uid,body,root):
     try:img=(root/("cast-hd-%d.png"%index)).read_bytes()
     except OSError:raise Error(503,"Reference unavailable")
     if not 0<len(img)<=4*1024*1024:raise Error(503,"Reference unavailable")
-    prompt="Live-action cinematic shot. One fictional adult actor; natural human motion, blinking, realistic expression and audible dialogue. "+action.strip()+" The actor says, <S>"+dialogue.strip()+"<E>.<AUDCAP>Natural clear human speech, cinematic scene ambience.<ENDAUDCAP>"
+    costume=body.get("costume","");emotion=body.get("emotion","");shot=body.get("shot","")
+    for value in (costume,emotion,shot):
+        if not isinstance(value,str) or len(value)>250 or any(c in value for c in "<>"):raise Error(400,"Invalid scene direction")
+    direction=" Setting and action: "+action.strip()+". Costume: "+(costume or "appropriate clothing for this scene")+". Expression: "+(emotion or "natural emotion appropriate to the story")+". Framing: "+(shot or "medium shot with visible torso and hands")+"."
+    scene_prompt="Create a photorealistic vertical movie frame using the fictional adult actor from reference image 1. Preserve the actor's facial identity and hair, replace the studio background completely, show a real location, natural body pose, appropriate wardrobe and cinematic lighting. No text or watermarks."+direction
+    motion_prompt="Live-action continuous cinematic shot of the actor in the supplied scene. Natural body and head movement, expressive eyebrows and eyes, visible accurate mouth articulation. Keep the location and wardrobe consistent. "+direction+" The actor says, <S>"+dialogue.strip()+"<E>.<AUDCAP>Clear natural spoken English dialogue, subtle environmental ambience.<ENDAUDCAP>"
     jid=str(uuid.uuid4());now=time.time()
     with LOCK:
         ATTEMPTS[:]=[t for t in ATTEMPTS if now-t<86400]
@@ -154,7 +194,7 @@ def submit(uid,body,root):
             if now-JOBS[old]["created"]>86400:del JOBS[old]
         ATTEMPTS.append(now)
         JOBS[jid]={"status":"queued","created":now}
-    threading.Thread(target=worker,args=(jid,img,prompt),daemon=True).start()
+    threading.Thread(target=worker,args=(jid,img,scene_prompt,motion_prompt),daemon=True).start()
     return {"receipt":sign(uid,jid),"status":"queued"}
 def job(uid,receipt):
     jid=verify(uid,receipt)
