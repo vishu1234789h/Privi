@@ -1,7 +1,7 @@
 name: PRIVI Realistic Film Engine
 on:
   push:
-    branches: [main, 'fix/realistic-film-engine-36', 'fix/automatic-film-workflow-37']
+    branches: [main, 'fix/realistic-film-engine-36', 'fix/automatic-film-workflow-37', 'fix/hosted-inference-38']
   pull_request:
     branches: [main]
 permissions:
@@ -17,6 +17,7 @@ jobs:
       - run: python3 tests/realistic_film_pipeline.py
       - run: python3 tests/native_speaking_video.py
       - run: python3 tests/http_security.py
+      - run: python3 tests/cloud_clip.py
       - name: Check browser script syntax
         run: |
           python3 - <<'PY'
