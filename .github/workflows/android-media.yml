@@ -2,7 +2,7 @@ name: PRIVI Android Media Test
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, 'fix/cinematic-brand-30']
     paths:
       - 'android/**'
       - '.github/workflows/android-media.yml'
@@ -39,10 +39,10 @@ jobs:
       - name: Verify APK signature
         run: |
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose android/app/build/outputs/apk/debug/app-debug.apk
-          cp android/app/build/outputs/apk/debug/app-debug.apk PRIVI-V18-Media-Test.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk PRIVI-V30-Cinematic-Beta.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: PRIVI-V18-Media-Test
-          path: PRIVI-V18-Media-Test.apk
+          name: PRIVI-V30-Cinematic-Beta
+          path: PRIVI-V30-Cinematic-Beta.apk
           if-no-files-found: error
           retention-days: 7
