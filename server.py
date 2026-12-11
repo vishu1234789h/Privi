@@ -98,6 +98,25 @@ class Handler(SimpleHTTPRequestHandler):
         return token[7:]
     def customer(self,path,method):
         try:
+            if method=="POST" and path=="recover":
+                body=self.customer_body();email=body.get("email","")
+                if not isinstance(email,str) or not 3<=len(email)<=254 or "@" not in email:
+                    raise AccountError(400,"Enter your account email.")
+                if not allow_attempt():raise AccountError(429,"Too many recovery attempts. Try again later.")
+                try:supa("/auth/v1/recover?"+urlencode({"redirect_to":"https://privi-cinema-demo.onrender.com/account.html"}),"POST",{"email":email.strip()})
+                except AccountError as e:
+                    if e.status==503:raise
+                return self.response_json(200,{"ok":True})
+            if method=="POST" and path=="reset-password":
+                if not self.headers.get("Authorization","").startswith("Bearer "):raise AccountError(401,"Open your password reset email first.")
+                jwt=self.customer_jwt();body=self.customer_body();password=body.get("password","")
+                if not isinstance(password,str) or not 10<=len(password)<=128:raise AccountError(400,"Use a password of at least 10 characters.")
+                u=supa("/auth/v1/user",jwt=jwt)
+                if not u or not u.get("id") or not u.get("email_confirmed_at"):raise AccountError(401,"Invalid or expired recovery session.")
+                supa("/auth/v1/user","PUT",{"password":password},jwt)
+                try:supa("/auth/v1/logout","POST",{},jwt)
+                except AccountError:pass
+                return self.response_json(200,{"ok":True},"privi_customer=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict")
             if method=="POST" and path in ("login","signup"):
                 body=self.customer_body()
                 email=body.get("email","");password=body.get("password","")
