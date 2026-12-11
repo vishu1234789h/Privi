@@ -1,0 +1,31 @@
+name: PRIVI Worker and Webhook Foundations
+on:
+  push:
+    branches: [main, 'fix/worker-and-webhook-foundations-29']
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m py_compile payments/webhooks.py local-ai/worker.py
+      - run: python3 tests/payment_webhooks.py
+      - run: python3 tests/render_worker.py
+  postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test private queue in disposable Postgres
+        run: |
+          docker run -d --name privi-pg -e POSTGRES_PASSWORD=disposable-ci-only -v "$PWD:/repo:ro" postgres:17
+          trap 'docker rm -f privi-pg' EXIT
+          for attempt in $(seq 1 30); do
+            if docker exec privi-pg pg_isready -U postgres; then break; fi
+            sleep 1
+          done
+          docker exec privi-pg psql -v ON_ERROR_STOP=1 -U postgres -f /repo/tests/render_queue.sql
