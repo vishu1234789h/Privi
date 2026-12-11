@@ -32,10 +32,11 @@ try{
  assert.equal(await page.locator("#looks > .panel").count(),3);
  // All eight portraits are checked-in JPEGs, not runtime third-party requests.
  assert.equal(await page.getByRole("button",{name:/^Choose AI character /}).count(),16);
- await page.getByRole("button",{name:"Choose AI character 1",exact:true}).first().click();
- await page.getByRole("button",{name:"Choose AI character 2",exact:true}).last().click();
+ assert.equal(await page.getByRole("button",{name:/^Choose HD character /}).count(),16);
+ await page.getByRole("button",{name:"Choose HD character 1",exact:true}).first().click();
+ await page.getByRole("button",{name:"Choose HD character 2",exact:true}).last().click();
  await page.waitForFunction(()=>[...document.querySelectorAll('#looks img[src^="/cast-"]')].filter(i=>!i.hidden).every(i=>i.complete&&i.naturalWidth>0),{},{timeout:20000});
- assert.deepEqual(await page.evaluate(()=>cast.map(c=>c.photoPreset)),["sfhq1","sfhq2"]);
+ assert.deepEqual(await page.evaluate(()=>cast.map(c=>c.photoPreset)),["hd1","hd2"]);
  await page.locator("#looks details summary").first().click();
  await page.getByRole("button",{name:"Preview stylized 3D actor",exact:true}).first().click();
  await page.waitForFunction(()=>[...document.querySelectorAll("#looks canvas")].some(c=>!c.hidden),{},{timeout:30000});
@@ -51,7 +52,7 @@ try{
  await page.locator("#music").selectOption("none");
  await page.locator('[data-step="4"] [data-next]').click();
  assert.match(await page.locator("#movieReadiness").textContent(),/2 \/ 2 scenes have attached audio/);
- await page.waitForFunction(()=>[...document.querySelectorAll("#reviewCast img")].length===2&&[...document.querySelectorAll("#reviewCast img")].every(i=>i.complete&&i.naturalWidth>0));
+ await page.waitForFunction(()=>[...document.querySelectorAll("#reviewCast img")].length===2&&[...document.querySelectorAll("#reviewCast img")].every(i=>i.complete&&i.naturalWidth===1024));
  assert.equal(await page.getByRole("button",{name:"▶ Hear selected voice",exact:true}).count(),2);
  // Inject the same known WAV fixture at the voice adapter boundary; actual model inference is not tested.
  await page.evaluate(bytes=>{window.originalDialogueFor=dialogueFor;dialogueFor=async()=>new Blob([new Uint8Array(bytes)],{type:"audio/wav"});sceneAudio.delete(scenes[0])},Array.from(buf));
@@ -61,7 +62,7 @@ try{
  const bundledDownload=page.waitForEvent("download");await page.locator("#realisticPackage").click();const bundled=await bundledDownload;await bundled.saveAs("privi-bundled-test-package.json");
  const bundledPackage=JSON.parse(await readFile("privi-bundled-test-package.json","utf8"));
  assert.equal(bundledPackage.references.length,2);
- assert.ok(bundledPackage.references.every(r=>r.image.startsWith("data:image/jpeg;base64,")));
+ assert.ok(bundledPackage.references.every(r=>r.image.startsWith("data:image/png;base64,")));
  console.log("PASS: bundled cast portraits, review voice controls and prepared dialogue export (test-tone voice adapter).");
  await page.locator("#previewMode").selectOption("short");
  await page.locator("#quality").selectOption("480");
