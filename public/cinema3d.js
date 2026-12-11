@@ -9,6 +9,18 @@ function mouthAt(buf,t){
  return clamp(Math.sqrt(s/Math.max(1,k))*7,0,1);
 }
 window.PriviMouthAt=mouthAt;
+// Acoustic animation only: the audio envelope and spectral balance are not phoneme recognition.
+function mouthShape(buf,t){
+ if(!buf||!Number.isFinite(t)||t<0||t>=buf.duration)return {open:0,wide:0,round:0};
+ const d=buf.getChannelData(0),center=Math.floor(t*buf.sampleRate),radius=Math.max(1,Math.floor(buf.sampleRate*.018));
+ let power=0,delta=0,count=0;
+ for(let i=Math.max(1,center-radius);i<Math.min(d.length,center+radius);i++){let x=d[i],q=x-d[i-1];power+=x*x;delta+=q*q;count++}
+ const rms=Math.sqrt(power/Math.max(1,count));if(rms<.005)return {open:0,wide:0,round:0};
+ const brightness=clamp(Math.sqrt(delta/Math.max(1,count))/Math.max(rms,.001)*1.6,0,1),open=clamp(rms*7,0,1);
+ return {open,wide:open*brightness,round:open*(1-brightness)};
+}
+function motionFor(scene){let t=((scene.text||"")+" "+(scene.detail||"")).toLowerCase();if(/\brun(?:s|ning)?\b|\bchase\b|\brush\b/.test(t))return "run";if(/\bwalk\w*\b|\barriv\w*\b|\bfollow\w*\b|\bleav\w*\b/.test(t))return "walk";if(/\bwave\w*\b|\bgreet\w*\b/.test(t))return "wave";if(/\bpoint\w*\b/.test(t))return "point";return "idle"}
+window.PriviMouthShape=mouthShape;window.PriviMotionFor=motionFor;
 function profile(c,i){
  const palette=[0x375da0,0xb14270,0x437a63,0xb68535,0x634e83];
  const clothes={"Contemporary Indian":palette[i%palette.length],"Traditional Indian":0xa64d3c,"Formal":0x283b52,"Casual":0x4d827b,"Uniform":0x4a5153,"Period costume":0xb79451};
@@ -18,7 +30,7 @@ function profile(c,i){
 }
 function moodFromScene(scene){const t=((scene.background||"")+" "+(scene.detail||"")).toLowerCase();return {night:/night|midnight|dark|haunted/.test(t),rain:/rain|storm|drizzle/.test(t),fog:/fog|mist/.test(t),sunset:/sunset|golden hour|dusk/.test(t)}}
 window.PriviActorProfile=profile;window.PriviSceneMood=moodFromScene;
-let T=null,renderer=null,world=null,camera=null,actors=[],setKey="",stage=null,rain=null,lights=[];
+let T=null,renderer=null,world=null,camera=null,actors=[],setKey="",stage=null,rain=null,lights=[],referenceTexture=null;
 function material(c){return new T.MeshStandardMaterial({color:c,roughness:.76})}
 function mesh(parent,geo,c,x,y,z,sx=1,sy=1,sz=1){let m=new T.Mesh(geo,material(c));m.position.set(x,y,z);m.scale.set(sx,sy,sz);parent.add(m);return m}
 function ball(p,c,x,y,z,a,b,d){return mesh(p,new T.SphereGeometry(1,20,14),c,x,y,z,a,b,d)}
@@ -44,7 +56,8 @@ function actor(c,i){
  world.add(root);return {root,body,head,mouth,lips,teeth,eyes,arms,legs,name:c.name};
 }
 function removeStage(){if(!stage)return;world.remove(stage);stage.traverse(o=>{o.geometry?.dispose();if(o.material)o.material.dispose()})}
-function location(label,detail){
+function location(label,detail,reference){
+ if(referenceTexture){referenceTexture.dispose();referenceTexture=null}
  removeStage();stage=new T.Group();world.add(stage);
  const mood=moodFromScene({background:label,detail}),forest=/Forest|Mountain|village/i.test(label),beach=/Beach/i.test(label),station=/railway|station/i.test(label),night=mood.night||station;rain=null;
  const sky=night?0x18243e:mood.sunset?0xd58c68:beach?0x91c6dd:0x91b5c2;world.background=new T.Color(sky);world.fog=new T.FogExp2(sky,mood.fog?.095:.027);if(lights.length){lights[0].intensity=night?1.1:2.3;lights[1].intensity=night?1.05:2.2;lights[1].color.set(mood.sunset?0xffab65:night?0x96bbff:0xffdfbf)}
@@ -54,7 +67,8 @@ function location(label,detail){
  else if(station){block(stage,0x8f8171,0,.12,-5,24,.28,4);block(stage,0x373944,0,.05,-8,40,.08,2);for(let i=0;i<15;i++)block(stage,0x65503d,i*1.2-8,.13,-8,.16,.1,2);for(let z of [-7.4,-8.6])block(stage,0xa6a4a5,0,.24,z,40,.06,.07);block(stage,0x86776e,0,3.3,-4,24,.2,4);for(let x of [-8,-4,4,8]){block(stage,0x545f6b,x,1.7,-4,.19,3.3,.19);ball(stage,0xffdf8f,x,3,-4,.23,.17,.23)}}
  else {for(let i=0;i<10;i++){let x=i*2.7-12,z=-7-(i%3);block(stage,[0x7d8795,0x9b8076,0x6c7988][i%3],x,2,z,2.2,4+(i%3),2);for(let j=0;j<3;j++)block(stage,0xf2ce8b,x,.9+j*.9,z+1.05,1.2,.42,.04)}}
  if(mood.rain){const positions=new Float32Array(120*6);for(let i=0;i<120;i++){let x=(i*7.31%14)-7,y=i*2.37%6,z=(i*3.13%12)-8;positions.set([x,y,z,x+.07,y+.32,z],i*6)}let geo=new T.BufferGeometry();geo.setAttribute("position",new T.BufferAttribute(positions,3));rain=new T.LineSegments(geo,new T.LineBasicMaterial({color:0xbad8ed,transparent:true,opacity:.45}));stage.add(rain)}
- setKey=label+"|"+detail;
+ if(reference?.naturalWidth){referenceTexture=new T.Texture(reference);referenceTexture.colorSpace=T.SRGBColorSpace;referenceTexture.needsUpdate=true;world.background=referenceTexture;stage.visible=false}
+ setKey=label+"|"+detail+"|"+(reference?.src||"");
 }
 window.PriviCinema3D={
  async init(cast,width,height){
@@ -64,26 +78,26 @@ window.PriviCinema3D={
   let ambient=new T.HemisphereLight(0xffebd7,0x556687,2.3);world.add(ambient);let sun=new T.DirectionalLight(0xffdfbf,2.2);sun.position.set(-5,9,6);world.add(sun);let rim=new T.DirectionalLight(0x9bbfff,1.6);rim.position.set(4,5,-4);world.add(rim);lights=[ambient,sun,rim];
   stage=null;setKey="";actors=cast.slice(0,20).map(actor);
  },
- draw(g,scene,time,index,local,level){
+ draw(g,scene,time,index,local,level,reference=null){
   if(!renderer)return false;
-  let label=scene.background||"City street",detail=scene.detail||"";if(setKey!==label+"|"+detail)location(label,detail);if(rain)rain.position.y=-(local*3)%3;
+  let label=scene.background||"City street",detail=scene.detail||"";if(setKey!==label+"|"+detail+"|"+(reference?.src||""))location(label,detail,reference);if(rain)rain.position.y=-(local*3)%3;
   let speakerActor=actors.find(a=>a.name===scene.speaker),visible=actors.filter(a=>a!==speakerActor&&String(scene.text||"").toLowerCase().includes(a.name.toLowerCase()));if(speakerActor)visible.unshift(speakerActor);if(!visible.length)visible=actors.slice(0,2);visible=visible.slice(0,4);
   actors.forEach((a,i)=>{
    let v=visible.indexOf(a);a.root.visible=v>=0;if(v<0)return;
-   let speaking=a.name===scene.speaker,move=/walk|run|arrive|follow|leave|move|chase/i.test(scene.text||"");
-   let phase=time* (move?4:1.6)+i*.8;let spread=visible.length===1?0:1.25;let x=(v-(visible.length-1)/2)*spread;
-   a.root.position.set(x+(move?Math.sin(local*.7)*.45:0),0,move?Math.min(.85,local*.12):0);
+   let speaking=a.name===scene.speaker,motion=motionFor(scene),move=motion==="walk"||motion==="run",running=motion==="run";
+   let phase=time*(running?7:move?4:1.6)+i*.8;let spread=visible.length===1?0:1.25;let x=(v-(visible.length-1)/2)*spread;
+   a.root.position.set(x+(move?Math.sin(local*.7)*(running?.8:.45):0),0,move?Math.min(1.1,local*(running?.3:.12)):0);
    a.root.rotation.y=(v===0?.1:-.1)+Math.sin(phase*.5)*.045;
-   a.body.position.y=(move?.04:.012)*Math.sin(phase*2);
+   a.body.position.y=(running?.09:move?.04:.012)*Math.sin(phase*2);
    a.head.rotation.y=Math.sin(phase*.6)*.09;a.head.rotation.z=Math.sin(phase*.4)*.035;
-   const talk=speaking?level:0;a.mouth.scale.y=.009+talk*.095;a.lips.scale.y=.035+talk*.055;a.teeth.visible=talk>.25;
+   const shape=typeof level==="number"?{open:level,wide:0,round:0}:level||{open:0,wide:0,round:0},talk=speaking?shape.open:0,wide=speaking?shape.wide:0,round=speaking?shape.round:0;a.mouth.scale.y=.009+talk*.095;a.mouth.scale.x=.092+wide*.04-round*.035;a.lips.scale.y=.035+talk*.055;a.lips.scale.x=.123+wide*.025-round*.025;a.teeth.visible=talk>.25&&round<.45;
    a.eyes.forEach(e=>e.scale.y=(Math.sin(time*1.65+i*2)> .995)?.12:1);
-   a.arms.forEach((arm,j)=>{arm.rotation.x=(move?.42:.1)*Math.sin(phase+j*Math.PI)-talk*.25;arm.rotation.z=(j?1:-1)*(.17+talk*.12)});
-   a.legs.forEach((leg,j)=>leg.rotation.x=move?.32*Math.sin(phase+j*Math.PI):0);
+   a.arms.forEach((arm,j)=>{arm.rotation.x=(running?.8:move?.42:.1)*Math.sin(phase+j*Math.PI)-talk*.25;arm.rotation.z=(j?1:-1)*(.17+talk*.12);if(speaking&&j===1&&motion==="wave"){arm.rotation.z=1.85+.22*Math.sin(local*7);arm.rotation.x=-.5}if(speaking&&j===1&&motion==="point"){arm.rotation.x=-1.35;arm.rotation.z=.35}});
+   a.legs.forEach((leg,j)=>leg.rotation.x=move?(running?.62:.32)*Math.sin(phase+j*Math.PI):0);
   });
   let shot=scene.shot||"",close=/Close|Medium|shoulder/i.test(shot),speaker=visible.find(a=>a.name===scene.speaker),focus=close&&speaker?speaker.root.position.x:0;let distance=/Close/i.test(shot)?3.5:/Medium/i.test(shot)?5.0:8.0+visible.length*.25,high=/Aerial/i.test(shot)?7:close?2.06:2.55;if(/push-in/i.test(shot))distance=Math.max(4.7,distance-local*.22);let pan=/Tracking/i.test(shot)?Math.sin(local*.35)*1.3:/shoulder/i.test(shot)?1.3:Math.sin(local*.16+index)*.46;camera.position.set(focus+pan,high,distance);camera.lookAt(focus,close?1.85:1.35,0);renderer.render(world,camera);
   g.drawImage(renderer.domElement,0,0,960,540);return true;
  },
- dispose(){if(world){world.traverse(o=>{o.geometry?.dispose();o.material?.dispose()})}renderer?.dispose();renderer?.forceContextLoss();renderer=null;world=null;camera=null;actors=[];stage=null;rain=null;lights=[]}
+ dispose(){if(referenceTexture){referenceTexture.dispose();referenceTexture=null}if(world){world.traverse(o=>{o.geometry?.dispose();o.material?.dispose()})}renderer?.dispose();renderer?.forceContextLoss();renderer=null;world=null;camera=null;actors=[];stage=null;rain=null;lights=[]}
 };
 })();
