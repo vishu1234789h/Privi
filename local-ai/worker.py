@@ -104,7 +104,8 @@ def process_job(queue,storage,bucket,row,args):
             run_render(command,lease,args.timeout)
             lease.progress=90
             movie=out/"privi-cinematic.mp4"
-            if not movie.is_file() or movie.stat().st_size<=0 or movie.stat().st_size>args.max_output_bytes:
+            output_limit=min(args.max_output_bytes,50*1024*1024) if plan.get("nativeSpeakingVideo") is True else args.max_output_bytes
+            if not movie.is_file() or movie.stat().st_size<=0 or movie.stat().st_size>output_limit:
                 raise RuntimeError("invalid movie size")
             # Inspect actual streams, not merely the file extension.
             info=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_streams","-of","json",str(movie)],timeout=30))
