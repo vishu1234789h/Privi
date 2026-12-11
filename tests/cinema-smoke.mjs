@@ -29,8 +29,9 @@ try{
  await page.locator("#analyse").click();
  assert.equal(await page.locator("#names input").count(),2);
  await page.locator("#castNext").click();
- assert.equal(await page.locator("#looks > .panel").count(),2);
- await page.getByRole("button",{name:"Preview this 3D actor",exact:true}).first().click();
+ assert.equal(await page.locator("#looks > .panel").count(),3);
+ await page.locator("#looks details summary").first().click();
+ await page.getByRole("button",{name:"Preview stylized 3D actor",exact:true}).first().click();
  await page.waitForFunction(()=>[...document.querySelectorAll("#looks canvas")].some(c=>!c.hidden),{},{timeout:30000});
  await page.locator('[data-step="2"] [data-next]').click();
  await page.locator("#language").selectOption("kn-IN");
@@ -87,6 +88,20 @@ try{
  await page.waitForFunction(()=>document.querySelector("#cinemaStatus").textContent.includes("preview completed"),{},{timeout:110000});
  assert.match(await page.locator("#cinemaPlanInfo").textContent(),/20 story beats.*All dialogue retained/);
  console.log("PASS: full 20-beat 3D playback with synthetic speech audio, markdown headings and dialogue.");
+ // Realistic references: actual locally decoded candidate files, not AI inference.
+ await page.evaluate(()=>go(2));
+ const png=await page.evaluate(()=>{const canvas=document.createElement("canvas");canvas.width=32;canvas.height=32;const ctx=canvas.getContext("2d");ctx.fillStyle="#b87346";ctx.fillRect(0,0,32,32);return canvas.toDataURL("image/png").split(",")[1]});
+ const pickers=page.locator('#looks input[type=file][multiple]');
+ assert.equal(await pickers.count(),2);
+ for(let i=0;i<2;i++){await pickers.nth(i).setInputFiles({name:"test-reference.png",mimeType:"image/png",buffer:Buffer.from(png,"base64")});await page.getByRole("button",{name:"Approve candidate 1",exact:true}).nth(i).click()}
+ await page.evaluate(()=>go(5));
+ const pkgDownload=page.waitForEvent("download");await page.locator("#realisticPackage").click();const pkg=await pkgDownload;await pkg.saveAs("privi-realistic-test-package.json");
+ const packageData=JSON.parse(await readFile("privi-realistic-test-package.json","utf8"));
+ assert.equal(packageData.format,"privi-realistic-package-v1");assert.equal(packageData.references.length,2);
+ assert.ok(packageData.references.every(x=>x.image.startsWith("data:image/png;base64,")));
+ assert.equal(packageData.plan.scenes.length,20);
+ assert.ok(!JSON.stringify(packageData.plan).includes("blob:"));
+ console.log("PASS: realistic reference approval and downloadable local package (synthetic fixture images).");
  // Public beta entry point must not require account registration.
  await page.goto("http://127.0.0.1:"+server.address().port+"/account.html");
  assert.equal(await page.getByRole("link",{name:"Try free movie studio"}).getAttribute("href"),"/film-studio.html");
