@@ -26,7 +26,7 @@ begin
  if jsonb_typeof(p_plan) is distinct from 'object' or octet_length(p_plan::text)>250000 then raise exception 'Invalid plan';end if;
  if coalesce(char_length(btrim(p_plan->>'story')),0) not between 1 and 35000 or coalesce(char_length(btrim(p_plan->>'title')),0) not between 1 and 100 or coalesce(char_length(btrim(p_plan->>'genre')),0) not between 1 and 40 or p_plan->>'length' is distinct from '1' then raise exception 'Invalid plan';end if;
  d.plan:=p_plan;d.duration_minutes:=1;
- if d.duration_minutes<>1 or d.plan->>'version'<>'2' or jsonb_typeof(d.plan->'scenes') is distinct from 'array' then raise exception 'Invalid pilot plan';end if;
+ if d.duration_minutes<>1 or d.plan->>'version' is distinct from '2' or jsonb_typeof(d.plan->'scenes') is distinct from 'array' then raise exception 'Invalid pilot plan';end if;
  if jsonb_array_length(d.plan->'scenes') not between 1 and 6 then raise exception 'Select one to six speaking shots';end if;
  if jsonb_typeof(d.plan->'characters') is distinct from 'array' then raise exception 'Invalid cast';end if;
  if jsonb_array_length(d.plan->'characters') not between 1 and 20 then raise exception 'Invalid cast';end if;
@@ -54,4 +54,27 @@ create function public.privi_submit_native_video(p_plan jsonb,p_request uuid) re
 create function public.privi_native_video_result(p_job uuid) returns text language sql stable security invoker set search_path='' as $$select privi_private.native_video_result(p_job)$$;
 revoke all on function privi_private.native_video_status(),privi_private.submit_native_video(jsonb,uuid),privi_private.native_video_result(uuid),public.privi_native_video_status(),public.privi_submit_native_video(jsonb,uuid),public.privi_native_video_result(uuid) from public,anon,authenticated;
 grant execute on function privi_private.native_video_status(),privi_private.submit_native_video(jsonb,uuid),privi_private.native_video_result(uuid),public.privi_native_video_status(),public.privi_submit_native_video(jsonb,uuid),public.privi_native_video_result(uuid) to authenticated;
+-- Separate worker capabilities: old workers can never claim speaking-video jobs.
+create function privi_private.worker_claim_kind(p_native boolean)
+returns table(job_id uuid,lease_token uuid,customer_id uuid,plan jsonb)
+language plpgsql security definer set search_path='' as $$
+declare candidate record; token uuid:=gen_random_uuid();
+begin
+ if p_native is null then return;end if;
+ perform privi_private.worker_reap();
+ select r.id,r.customer_id as customer,p.plan as snapshot into candidate
+ from public.privi_render_jobs r join privi_private.render_payloads p on p.job_id=r.id
+ where p.attempts<3 and (r.status='queued' or (r.status='running' and p.lease_until<=now()))
+ and (coalesce(p.plan->>'nativeSpeakingVideo'='true',false)=p_native)
+ order by r.created_at,r.id limit 1 for update of r skip locked;
+ if not found then return;end if;
+ update privi_private.render_payloads p set attempts=p.attempts+1,lease_token=token,lease_until=now()+interval '120 seconds',error_code=null where p.job_id=candidate.id;
+ update public.privi_render_jobs r set status='running',progress=0 where r.id=candidate.id;
+ return query select candidate.id,token,candidate.customer,candidate.snapshot;
+end;$$;
+create or replace function privi_private.worker_claim()
+returns table(job_id uuid,lease_token uuid,customer_id uuid,plan jsonb)
+language sql security definer set search_path='' as $$select * from privi_private.worker_claim_kind(false)$$;
+revoke all on function privi_private.worker_claim_kind(boolean) from public,anon,authenticated;
+grant execute on function privi_private.worker_claim_kind(boolean) to privi_render_worker;
 commit;
