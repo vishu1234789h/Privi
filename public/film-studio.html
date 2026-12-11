@@ -297,7 +297,7 @@ function clipMessage(s){$("cloudClipStatus").textContent=s}
 function clipURL(){return "/api/customer/cloud-clip-media?receipt="+encodeURIComponent(clipReceipt())}
 function resetClip(){clearTimeout(cloudClipTimer);localStorage.removeItem("privi-zerogpu-clip-v1");const p=$("cloudClipPlayer");p.pause();p.removeAttribute("src");p.load();p.hidden=true;for(const id of ["cloudClipDownload","cloudClipSave","cloudClipArchive","cloudClipNew"])$(id).hidden=true;$("cloudClipGenerate").disabled=autoRunning;cloudClipKind=""}
 function shotFromForm(){return {reference:Number($("cloudClipRef").value),action:$("cloudClipAction").value.trim(),dialogue:$("cloudClipDialogue").value.trim(),costume:$("cloudClipCostume").value.trim(),emotion:$("cloudClipEmotion").value.trim(),shot:$("cloudClipShot").value,accept_free_quota:true}}
-function stopAuto(message){autoRunning=false;autoMessage(message);renderClipTimeline()}
+function stopAuto(message){autoRunning=false;if(!clipReceipt())$("cloudClipGenerate").disabled=false;autoMessage(message);renderClipTimeline()}
 async function checkCloudClip(){
  try{const caps=await cloud("cloud-clip-status");if(step!==5||!caps.available)return;
  $("cloudClipPanel").hidden=false;$("legacyFilmOutput").hidden=true;
