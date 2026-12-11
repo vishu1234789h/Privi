@@ -2,7 +2,7 @@
 Only the authenticated PRIVI web backend may call this service. No model or
 filesystem paths are accepted from customers. One bounded inference stage at a time.
 """
-import hmac,json,os,pathlib,re,shutil,signal,subprocess,sys,threading,uuid
+import hmac,json,os,pathlib,re,shutil,signal,subprocess,sys,threading,uuid,time
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlsplit
 from render_film import atomic_json
@@ -12,6 +12,7 @@ TOKEN=os.environ.get("PRIVI_FILM_INTERNAL_TOKEN","")
 SCRIPT=pathlib.Path(__file__).resolve().with_name("realistic_pipeline.py")
 LOCK=threading.RLock()
 ACTIVE=None
+WAKE=threading.Event()
 STAGES={"cast":("created","cast_ready","cast"),"scenes":("cast_approved","scenes_ready","scenes"),
         "video":("scenes_approved","video_ready","video"),"render":("video_ready","completed",None)}
 UUID=re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -39,15 +40,37 @@ def project(uid,jid):
     if not (root/"state.json").is_file():raise FileNotFoundError()
     return root
 def public_state(root):
-    x=state(root);result={k:x.get(k) for k in ("id","status","stage","error")}
-    if (root/"cast"/"manifest.json").is_file() and x["status"]!="created" and not (x["status"]=="running" and x["stage"]=="cast"):
+    x=state(root);result={k:x.get(k) for k in ("id","status","stage","error","automatic")}
+    done={"created":0,"cast_ready":1,"cast_approved":1,"scenes_ready":2,"scenes_approved":2,"video_ready":3,"completed":4}
+    result["completed_stages"]=done.get(x["status"],{"cast":0,"scenes":1,"video":2,"render":3}.get(x.get("stage"),0));result["total_stages"]=4
+    if x["status"]=="queued":result["queue_position"]=1+sum(1 for r in queued_projects() if queue_key(r)<queue_key(root))
+    if x["status"]=="running":
+        progress=root/"stage-progress.json"
+        try:
+            detail=load(progress)
+            if detail.get("stage")==x["stage"]:result["detail"]=detail
+        except (OSError,ValueError):pass
+    if (root/"cast"/"manifest.json").is_file() and result["completed_stages"]>=1:
         result["candidates"]=[{"character":c["character"],"file":c["file"],"asset":"cast/"+c["file"]} for c in load(root/"cast"/"manifest.json")]
-    if (root/"scenes"/"manifest.json").is_file() and x["status"] in ("scenes_ready","scenes_approved","video_ready","completed") or (x["status"]=="running" and x["stage"] in ("video","render")):
+    if (root/"scenes"/"manifest.json").is_file() and result["completed_stages"]>=2:
         result["scenes"]=[{"index":f["index"],"asset":"scenes/"+f["file"]} for f in load(root/"scenes"/"manifest.json")]
-    if x["status"] in ("video_ready","completed") or (x["status"]=="running" and x["stage"]=="render"):
+    if result["completed_stages"]>=3:
         result["clips"]=[{"index":f["index"],"duration":f["duration"],"asset":"video/"+f["file"]} for f in load(root/"video"/"manifest.json")]
     if x["status"]=="completed":result["movie"]="movie.mp4"
     return result
+def queue_key(root):
+    return (state(root).get("queued_at",0),root.name)
+def queued_projects():
+    return [p.parent for p in ROOT.glob("*/*/state.json") if load(p).get("status")=="queued"]
+def enqueue(root,stage):
+    update(root,status="queued",stage=stage,error=None,queued_at=time.time_ns());WAKE.set()
+def list_projects(uid):
+    with LOCK:
+        items=[]
+        for p in (ROOT/uid).glob("*/state.json"):
+            st=load(p);project_data=load(p.parent/"project.json")
+            items.append({"id":st["id"],"title":str(project_data.get("title") or "Untitled")[:100],"status":st["status"],"stage":st.get("stage"),"created_at":st.get("created_at",0)})
+        return sorted(items,key=lambda r:r["created_at"],reverse=True)
 def create(uid,p,request_id):
     if not identifier(request_id) or not isinstance(p,dict):raise ValueError("Invalid project request")
     parent=ROOT/uid;parent.mkdir(parents=True,exist_ok=True)
@@ -59,7 +82,7 @@ def create(uid,p,request_id):
         jid=str(uuid.uuid4());root=parent/jid;root.mkdir(mode=0o700)
         try:
             atomic_json(root/"project.json",p);plan(root)
-            atomic_json(root/"state.json",{"id":jid,"request_id":request_id,"status":"created","stage":None,"error":None})
+            atomic_json(root/"state.json",{"id":jid,"request_id":request_id,"status":"created","stage":None,"error":None,"automatic":False,"created_at":time.time_ns()})
             return public_state(root)
         except BaseException:
             shutil.rmtree(root);raise
@@ -75,33 +98,54 @@ def execute(root,stage,paths):
         except subprocess.TimeoutExpired:
             os.killpg(process.pid,signal.SIGKILL);process.wait(timeout=30);raise RuntimeError("Stage time limit reached")
         if code:raise RuntimeError("Inference stage failed")
-        with LOCK:update(root,status=after,stage=None,error=None)
+        with LOCK:
+            if state(root).get("automatic") and stage=="scenes":
+                approve_scenes(root);enqueue(root,"video")
+            elif state(root).get("automatic") and stage=="video":enqueue(root,"render")
+            else:update(root,status=after,stage=None,error=None)
     except Exception:
         with LOCK:update(root,status="failed",stage=stage,error="Generation failed. Retry this stage; no substitute media was published.")
     finally:
-        with LOCK:ACTIVE=None
+        with LOCK:ACTIVE=None;WAKE.set()
 def start(root,stage):
     global ACTIVE
     if stage not in STAGES:raise ValueError("Unknown stage")
     before,after,folder=STAGES[stage]
     with LOCK:
         x=state(root)
-        if x["status"]=="running" and x["stage"]==stage:return public_state(root)
+        if x["status"] in ("queued","running") and x["stage"]==stage:return public_state(root)
         if x["status"]==after:return public_state(root)
         if x["status"]!=before and not (x["status"]=="failed" and x["stage"]==stage):raise ValueError("Complete previous stage first")
-        if ACTIVE is not None:raise ValueError("Another generation stage is active")
-        paths=config()
+        config()
         if x["status"]=="failed" and folder and (root/folder).exists():shutil.rmtree(root/folder)
+        enqueue(root,stage);return public_state(root)
+def dispatch_once():
+    global ACTIVE
+    with LOCK:
+        if ACTIVE is not None:return False
+        queued=queued_projects()
+        if not queued:return False
+        root=min(queued,key=queue_key);stage=state(root)["stage"]
+        try:paths=config()
+        except Exception:
+            update(root,status="failed",error="Inference service is not ready. Retry after service recovery.");return False
+        (root/"stage-progress.json").unlink(missing_ok=True)
         update(root,status="running",stage=stage,error=None);ACTIVE=root
-        threading.Thread(target=execute,args=(root,stage,paths),daemon=True).start()
-        return public_state(root)
+        threading.Thread(target=execute,args=(root,stage,paths),daemon=True).start();return True
+def dispatcher():
+    while True:
+        WAKE.wait(2);WAKE.clear();dispatch_once()
 def approve(root,stage,body):
     with LOCK:
         x=state(root)
         if stage=="approve-cast":
-            if x["status"]=="cast_approved":return public_state(root)
+            automatic=body.get("automatic",False)
+            if type(automatic) is not bool:raise ValueError("Invalid automatic mode")
+            if x["status"]=="cast_approved" or (x.get("automatic") and x["status"] in ("queued","running","completed","failed","scenes_ready","scenes_approved","video_ready")):return public_state(root)
             if x["status"]!="cast_ready":raise ValueError("Generate cast first")
-            approval_stage(root,body.get("selection"));update(root,status="cast_approved")
+            if automatic:config()
+            approval_stage(root,body.get("selection"));update(root,status="cast_approved",automatic=automatic)
+            if automatic:enqueue(root,"scenes")
         elif stage=="approve-scenes":
             if x["status"]=="scenes_approved":return public_state(root)
             if x["status"]!="scenes_ready":raise ValueError("Generate scenes first")
@@ -157,6 +201,7 @@ class Handler(BaseHTTPRequestHandler):
             path=urlsplit(self.path).path
             if path=="/capabilities" and method=="GET":
                 config();return self.reply(200,{"available":True})
+            if path=="/projects" and method=="GET":return self.reply(200,{"projects":list_projects(uid)})
             if path=="/projects" and method=="POST":
                 b=self.body();return self.reply(200,create(uid,b.get("plan"),b.get("request_id")))
             m=re.fullmatch(r"/projects/([0-9a-f-]{36})(?:/(.*))?",path)
@@ -181,8 +226,14 @@ def main():
     import torch
     if not torch.cuda.is_available():raise SystemExit("Inference device unavailable")
     ROOT.mkdir(parents=True,exist_ok=True)
+    import fcntl
+    singleton=(ROOT/".service.lock").open("a")
+    try:fcntl.flock(singleton,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError:raise SystemExit("Another film service owns this storage")
     for p in ROOT.glob("*/*/state.json"):
         x=load(p)
         if x["status"]=="running":update(p.parent,status="failed",error="Worker restarted. Retry this stage.")
+        elif x.get("automatic") and x["status"]=="cast_approved":enqueue(p.parent,"scenes")
+    threading.Thread(target=dispatcher,daemon=True).start()
     ThreadingHTTPServer(("127.0.0.1",int(os.environ.get("PRIVI_FILM_PORT","8090"))),Handler).serve_forever()
 if __name__=="__main__":main()
