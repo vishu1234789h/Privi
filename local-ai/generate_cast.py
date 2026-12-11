@@ -15,6 +15,7 @@ FIELDS=("name","role","age","face","skin","eyes","hair","build","height","clothe
 POSES={"portrait":"head and shoulders portrait","full-body":"full length standing reference","three-quarter":"three-quarter view, relaxed posture"}
 EMOTIONS={"neutral":"neutral expression","happy":"natural genuine smile","sad":"subtle sadness","angry":"restrained angry expression","fearful":"anxious expression"}
 NEGATIVE="cartoon, anime, plastic skin, illustration, distorted face, extra limbs, text, watermark, low detail"
+STYLES={"Realistic cinematic":"natural live-action movie casting photograph","Dark tactical action":"gritty tactical action film, realistic charcoal fabric and weathered costume details, dramatic contrast","Horror realism":"grounded psychological horror film, muted tones, dramatic low-key lighting","Romantic cinematic":"warm naturalistic romantic cinema, refined wardrobe and soft film lighting","Epic fantasy":"live-action epic fantasy, believable period costume materials, cinematic lighting","Stylized animation":"realistic live-action reference for animated character design"}
 
 def make_options(project,count=4,seed=42,pose="portrait",emotion="neutral"):
     if not isinstance(project,dict) or project.get("version")!=2:
@@ -26,6 +27,8 @@ def make_options(project,count=4,seed=42,pose="portrait",emotion="neutral"):
         raise ValueError("Invalid candidate count or seed")
     if pose not in POSES or emotion not in EMOTIONS:
         raise ValueError("Unsupported pose or emotion")
+    style=project.get("visualStyle") or "Realistic cinematic"
+    if not isinstance(style,str) or style not in STYLES:raise ValueError("Unsupported visual style")
     result=[]
     seen=set()
     for raw in cast:
@@ -41,12 +44,12 @@ def make_options(project,count=4,seed=42,pose="portrait",emotion="neutral"):
         features=", ".join(k+": "+profile[k] for k in FIELDS if k!="name" and k in profile)
         prompt=("Photorealistic fictional movie character, cinematic portrait photography, natural skin texture, "
                 "realistic anatomy, professional film lighting, "+features+". "+POSES[pose]+", "+EMOTIONS[emotion]+
-                ". Plain background, one person, preserve the described outfit.")
+                ". "+STYLES[style]+". Plain background, one person, preserve the described outfit.")
         for variant in range(count):
             variant_seed=(seed+int(identity[:8],16)+variant)%(2**31)
             result.append({"character_id":identity,"character":name,"variant":variant+1,"seed":variant_seed,
-                           "pose":pose,"emotion":emotion,"profile":profile,"prompt":prompt,
-                           "file":f"{identity}-{pose}-{emotion}-{variant_seed}.png"})
+                           "pose":pose,"emotion":emotion,"visual_style":style,"profile":profile,"prompt":prompt,
+                           "file":f"{identity}-{hashlib.sha256(style.encode()).hexdigest()[:8]}-{pose}-{emotion}-{variant_seed}.png"})
     return result
 
 def generate(options,model,out,device,steps):
