@@ -65,6 +65,8 @@ try{
  console.log("PASS: bundled cast portraits, review voice controls and prepared dialogue export (test-tone voice adapter).");
  await page.locator("#previewMode").selectOption("short");
  await page.locator("#quality").selectOption("480");
+ assert.equal(await page.locator("#animationOptions").getAttribute("open"),null);
+ await page.locator("#animationOptions summary").click();
  await page.locator("#previewCinema").click();
  await page.waitForFunction(()=>document.querySelector("#cinemaStatus").textContent.includes("preview completed"),{},{timeout:45000});
  // Use a short test-only duration to exercise the real encoder, not an entire minute.
@@ -76,6 +78,11 @@ try{
  assert.ok(size>1000,"Expected a nonempty encoded video");
  await page.waitForFunction(()=>document.querySelector("#finishedMovie").readyState>=1,{},{timeout:15000});
  const download=page.waitForEvent("download");await page.locator("#download").click();const video=await download;await video.saveAs("privi-smoke-test."+ (video.suggestedFilename().endsWith(".mp4")?"mp4":"webm"));
+ // Record the actual photo mode as a second artifact; no model inference is claimed.
+ await page.locator("#render").click();
+ await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Storyboard exported"),{},{timeout:45000});
+ const photoDownload=page.waitForEvent("download");await page.locator("#download").click();const photo=await photoDownload;await photo.saveAs("privi-smoke-test-photo."+(photo.suggestedFilename().endsWith(".mp4")?"mp4":"webm"));
+ console.log("PASS: large photo storyboard exported with approved reference portraits.");
  // The previous recording must survive a later preview.
  const recorded=await page.locator("#download").getAttribute("href");
  await page.locator("#previewCinema").click();
@@ -102,6 +109,7 @@ try{
  },{script:longScript,bytes:Array.from(buf)});
  assert.equal(planCheck.count,20);assert.equal(planCheck.dialogue,15);
  assert.match(planCheck.info,/20 story beats/);
+ await page.locator("#animationOptions summary").click();
  await page.locator("#previewCinema").click();
  await page.waitForFunction(()=>document.querySelector("#cinemaStatus").textContent.includes("preview completed"),{},{timeout:110000});
  assert.match(await page.locator("#cinemaPlanInfo").textContent(),/20 story beats.*All dialogue retained/);
