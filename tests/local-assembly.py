@@ -14,3 +14,25 @@ with tempfile.TemporaryDirectory() as temp:
     assert 2.6<=float(info["format"]["duration"])<=2.9, info["format"]["duration"]
     run(["ffmpeg","-v","error","-i",str(original),"-f","null","-"])
     print("PASS: local clip assembly, scene timing, audio and video streams, decoding. Synthetic clips/tones, not AI inference.")
+
+    # Validate a real 3840x2160 export, explicitly upscaled from a synthetic clip.
+    original=m.assemble_segments([{"target_seconds":0.95}],out,True,resolution="4k")
+    info=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_streams","-of","json",str(original)],text=True))
+    video=next(s for s in info["streams"] if s["codec_type"]=="video")
+    assert (video["width"],video["height"])==(3840,2160),video
+    assert any(s["codec_type"]=="audio" for s in info["streams"])
+    digest=m.file_digest(original)
+    try:m.assemble_segments([{"target_seconds":1.0}]*3,out,True)
+    except ValueError as exc:assert "Missing clip" in str(exc)
+    else:raise AssertionError("Expected failure for missing clip")
+    assert m.file_digest(original)==digest,"Failed render replaced previous valid output"
+    ref=out/"reference.png"
+    ref.write_bytes(b"test-only placeholder")
+    manifest=out/"refs.json"
+    m.atomic_json(manifest,{"2":"reference.png"})
+    assert m.scene_references(manifest,[{},{}])==[None,ref.resolve()]
+    m.atomic_json(manifest,{"3":"reference.png"})
+    try:m.scene_references(manifest,[{},{}])
+    except ValueError:pass
+    else:raise AssertionError("Invalid scene number accepted")
+    print("PASS: 4K upscaled output, previous movie preserved, scene-reference manifest validation.")
