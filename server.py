@@ -14,6 +14,34 @@ PUBLISHABLE=os.environ.get("PRIVI_SUPABASE_PUBLISHABLE_KEY","")
 SALES=False # Legacy ₹99 checkout retired; new plan entitlements are not yet implemented.
 STREAMING=os.environ.get("PRIVI_STREAMING_ENABLED","0")=="1"
 UPI=os.environ.get("PRIVI_UPI_ID","")
+# Fixed, public reference assets only. Never fetch a URL supplied by a customer.
+REFERENCE_ASSETS={
+ "man":("https://upload.wikimedia.org/wikipedia/commons/a/a7/Man_2.jpg","image/jpeg"),
+ "woman":("https://upload.wikimedia.org/wikipedia/commons/1/1f/Woman_1.jpg","image/jpeg"),
+ "woman2":("https://upload.wikimedia.org/wikipedia/commons/4/4f/Light_brown_hair_woman.jpg","image/jpeg"),
+ "forest":("https://upload.wikimedia.org/wikipedia/commons/6/61/The_Path_to_the_Black_Forest_%28FLUX_1.1_Pro_Ultra%29.webp","image/webp"),
+ "room":("https://upload.wikimedia.org/wikipedia/commons/e/ee/Room_with_an_urealistic_view_on_a_forest_landscape_by_AI%3B_%27The_Television%27s_in_Another_Room%27.jpg","image/jpeg"),
+}
+REFERENCE_CACHE={}
+REFERENCE_LOCK=threading.Lock()
+def reference_asset(key):
+    if key not in REFERENCE_ASSETS:return None
+    with REFERENCE_LOCK:
+        cached=REFERENCE_CACHE.get(key)
+        if cached and cached[0]>time.monotonic():return cached[1]
+        url,mime=REFERENCE_ASSETS[key]
+        try:
+            req=Request(url,headers={"User-Agent":"PRIVI-Cinema-Free-Reference/15 (public Wikimedia reference media; https://privi-cinema-demo.onrender.com)","Accept":mime})
+            with urlopen(req,timeout=8) as response:
+                if urlsplit(response.geturl()).hostname!="upload.wikimedia.org" or response.headers.get_content_type()!=mime:raise ValueError("Invalid media response")
+                data=response.read(4*1024*1024+1)
+                if not data or len(data)>4*1024*1024:raise ValueError("Reference too large")
+            result=(data,mime)
+            REFERENCE_CACHE[key]=(time.monotonic()+3600,result)
+            return result
+        except (OSError,ValueError,TimeoutError):
+            REFERENCE_CACHE[key]=(time.monotonic()+60,None)
+            return None
 class AccountError(Exception):
     def __init__(self,status,message):
         super().__init__(message);self.status=status
@@ -114,7 +142,7 @@ class Handler(SimpleHTTPRequestHandler):
             if method=="POST" and path=="reset-password":
                 if not self.headers.get("Authorization","").startswith("Bearer "):raise AccountError(401,"Open your password reset email first.")
                 jwt=self.customer_jwt();body=self.customer_body();password=body.get("password","")
-                if not isinstance(password,str) or not 10<=len(password)<=128:raise AccountError(400,"Use a password of at least 10 characters.")
+                if not isinstance(password,str) or not 10<=len(password.encode("utf-8"))<=72:raise AccountError(400,"Use a password of 10 to 72 UTF-8 bytes.")
                 u=supa("/auth/v1/user",jwt=jwt)
                 if not u or not u.get("id") or not u.get("email_confirmed_at"):raise AccountError(401,"Invalid or expired recovery session.")
                 supa("/auth/v1/user","PUT",{"password":password},jwt)
@@ -124,8 +152,8 @@ class Handler(SimpleHTTPRequestHandler):
             if method=="POST" and path in ("login","signup"):
                 body=self.customer_body()
                 email=body.get("email","");password=body.get("password","")
-                if not isinstance(email,str) or not isinstance(password,str) or not 3<=len(email)<=254 or not 8<=len(password)<=128 or "@" not in email:
-                    raise AccountError(400,"Enter a valid email and a password of at least eight characters.")
+                if not isinstance(email,str) or not isinstance(password,str) or not 3<=len(email)<=254 or not 8<=len(password.encode("utf-8"))<=72 or "@" not in email:
+                    raise AccountError(400,"Enter a valid email and a password of 8 to 72 UTF-8 bytes. Do not use an SMTP key.")
                 if path=="signup":
                     supa("/auth/v1/signup?"+urlencode({"redirect_to":"https://privi-cinema-demo.onrender.com/account.html"}),"POST",{"email":email.strip(),"password":password})
                     return self.response_json(200,{"ok":True})
@@ -252,8 +280,12 @@ class Handler(SimpleHTTPRequestHandler):
         if path=="/membership.html":
             self.send_response(302);self.send_header("Location","/account.html#plans");self.send_header("Cache-Control","no-store");self.end_headers();return
         if path.startswith("/api/customer/"):return self.customer(path.removeprefix("/api/customer/"),"GET")
+        if path.startswith("/api/reference/"):
+            asset=reference_asset(path.removeprefix("/api/reference/"))
+            if asset:return self.response(200,asset[0],asset[1])
+            return self.response_json(503,{"error":"Reference temporarily unavailable."})
         if path=="/api/health":
-            return self.response_json(200,{"status":"ok","version":"signup-feedback-14","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
+            return self.response_json(200,{"status":"ok","version":"reference-gallery-15","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
         if path in ("/film-studio.html","/classic-studio.html") and not CREATOR:return self.send_error(503,"Creator not yet enabled")
         if path=="/api/session":return self.response_json(200,self.session())
         if path=="/api/catalog":return self.response_json(200,[])
