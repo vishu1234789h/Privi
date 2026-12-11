@@ -16,6 +16,8 @@ STREAMING=os.environ.get("PRIVI_STREAMING_ENABLED","0")=="1"
 UPI=os.environ.get("PRIVI_UPI_ID","")
 # Fixed, public reference assets only. Never fetch a URL supplied by a customer.
 REFERENCE_ASSETS={
+ "woman3":("https://upload.wikimedia.org/wikipedia/commons/1/1c/This_Person_Does_Not_Exist_example.jpg","image/jpeg"),
+ "younggirl":("https://upload.wikimedia.org/wikipedia/commons/7/77/StyleGAN2_Example_3.jpg","image/jpeg"),
  "youngboy":("https://upload.wikimedia.org/wikipedia/commons/5/5c/Boy_1.jpg","image/jpeg"),
  "man3":("https://upload.wikimedia.org/wikipedia/commons/d/de/GAN_Mensch_StyleGAN2.png","image/png"),
  "man":("https://upload.wikimedia.org/wikipedia/commons/a/a7/Man_2.jpg","image/jpeg"),
@@ -287,7 +289,7 @@ class Handler(SimpleHTTPRequestHandler):
             if asset:return self.response(200,asset[0],asset[1])
             return self.response_json(503,{"error":"Reference temporarily unavailable."})
         if path=="/api/health":
-            return self.response_json(200,{"status":"ok","version":"screenplay-parser-21","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
+            return self.response_json(200,{"status":"ok","version":"actor-preview-and-audio-22","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
         if path in ("/film-studio.html","/classic-studio.html") and not CREATOR:return self.send_error(503,"Creator not yet enabled")
         if path=="/api/session":return self.response_json(200,self.session())
         if path=="/api/catalog":return self.response_json(200,[])
