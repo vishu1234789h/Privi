@@ -26,7 +26,8 @@ def available():
 def request(url,method="GET",data=None,content_type="application/json",accept="application/json",timeout=30):
     if not (url.startswith(SPACE+"/") or url=="https://huggingface.co/api/whoami-v2"):
         raise Error(502,"Invalid inference endpoint")
-    req=Request(url,headers={"Authorization":"Bearer "+KEY,"Content-Type":content_type,"Accept":accept,"User-Agent":"PRIVI-ZeroGPU/1"},data=data,method=method)
+    auth="Authorization" if url=="https://huggingface.co/api/whoami-v2" else "X-HF-Authorization"
+    req=Request(url,headers={auth:"Bearer "+KEY,"Content-Type":content_type,"Accept":accept,"User-Agent":"PRIVI-ZeroGPU/2"},data=data,method=method)
     try:return OPENER.open(req,timeout=timeout)
     except HTTPError as e:
         if e.code in (401,403):raise Error(503,"Hugging Face token or Space access unavailable")
@@ -83,7 +84,7 @@ def worker(jid,img,prompt):
         files=json_request(SPACE+"/gradio_api/upload","POST",upload,"multipart/form-data; boundary="+boundary)
         if not isinstance(files,list) or not files or not isinstance(files[0],str) or not files[0].startswith("/") or len(files[0])>2048:raise Error(502,"Reference upload failed")
         reference={"path":files[0],"orig_name":"reference.png","mime_type":"image/png","meta":{"_type":"gradio.FileData"}}
-        payload=json.dumps({"data":[prompt,20,reference]}).encode()
+        payload=json.dumps({"data":[prompt,20,reference],"session_hash":uuid.uuid4().hex}).encode()
         result=json_request(SPACE+ENDPOINT,"POST",payload)
         event=result.get("event_id","") if isinstance(result,dict) else ""
         if not isinstance(event,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",event):raise Error(502,"Space returned no queue receipt")
@@ -109,7 +110,11 @@ def worker(jid,img,prompt):
                     if event_type=="error":
                         detail=" ".join(parts).lower()
                         if any(word in detail for word in ("quota","gpu time","credit","rate limit")):raise Error(429,"Free ZeroGPU quota unavailable. No paid fallback.")
-                        raise Error(502,"Ovi did not complete generation")
+                        if any(word in detail for word in ("login","log in","authentication","unauthorized","sign in")):raise Error(403,"Ovi rejected Hugging Face authentication.")
+                        if any(word in detail for word in ("gpu","cuda","memory","capacity","busy")):raise Error(503,"Ovi GPU is unavailable or overloaded. No paid fallback.")
+                        if any(word in detail for word in ("image","filepath","file data","validation","argument")):raise Error(502,"Ovi rejected the image or input format.")
+                        LOG.info("Ovi error event: %s", "no diagnostic supplied" if detail in ("", "null", "[null]") else "unclassified upstream diagnostic")
+                        raise Error(502,"Ovi Space failed without a usable diagnostic. Try its public demo with the same image; no paid fallback.")
                     event_type="";parts=[]
         raise Error(502,"Space queue ended without a completed MP4")
     except Error as e:
