@@ -1,0 +1,24 @@
+/* PRIVI cinematic visual identity — shared across the studio and account. */
+:root{--privi-night:#090b16;--privi-gold:#f3d5a0;--privi-violet:#ac91e7;--privi-muted:#bcb5cc}
+html{color-scheme:dark}
+body{background:radial-gradient(ellipse at 80% -12%,#35264e 0,transparent 52%),radial-gradient(ellipse at -15% 38%,#1b2541 0,transparent 42%),var(--privi-night)!important}
+header img[src="/brand.svg"]{width:58px;height:58px;border-radius:13px;flex:none;box-shadow:0 5px 24px #0006}
+.brand-lockup{display:flex;flex-direction:column;gap:3px;line-height:1.02}
+.brand-lockup strong{font-size:25px;letter-spacing:.24em;color:#f9e3bb;font-weight:850}
+.brand-lockup small{font-size:10px;font-weight:700;letter-spacing:.32em;color:#bdb1d5}
+header .brand-home{margin-left:auto;font-size:13px;text-align:right}
+.privi-hero{isolation:isolate;overflow:hidden;position:relative;border:1px solid #c7a37545;border-radius:26px;padding:clamp(23px,5vw,45px)!important;margin:22px 0;background:linear-gradient(125deg,#191b30,#21172e 60%,#30213c);box-shadow:0 18px 50px #0004}
+.privi-hero:before{content:"";position:absolute;z-index:-1;inset:-55% -28% 15% 35%;border-radius:50%;border:1px solid #dcb97a44;box-shadow:0 0 0 17px #dcb97a0a,0 0 0 47px #dcb97a08,0 0 0 90px #dcb97a06;transform:rotate(-24deg);pointer-events:none}
+.privi-hero .eyebrow{color:var(--privi-gold)}
+.privi-hero h1{font-size:clamp(37px,8vw,62px);line-height:1.04;letter-spacing:-.045em;font-weight:850;color:#fff6e5}
+.privi-hero h1 span{color:var(--privi-gold)}
+.privi-hero p{max-width:48ch;line-height:1.65}
+.privi-hero a.cta{background:linear-gradient(115deg,#fff0ca,#dca86c);color:#211727;box-shadow:0 8px 22px #c9a46c24}
+.privi-hero .login-actions{align-items:center}
+.privi-hero .login-actions a,.privi-hero .login-actions button{min-height:48px;display:inline-flex;align-items:center;justify-content:center}
+.privi-hero .login-actions button{flex:0 1 auto}
+.privi-hero .hero-tags{display:flex;gap:8px;flex-wrap:wrap;margin:20px 0 0;padding:0;list-style:none}
+.privi-hero .hero-tags li{border:1px solid #baa6db36;padding:7px 11px;border-radius:99px;font-size:12px;color:#ddd4ec;background:#12122266}
+:focus-visible{outline:3px solid #f3d5a0;outline-offset:4px}
+@media(max-width:420px){.privi-hero .login-actions{display:grid;grid-template-columns:1fr}.privi-hero .login-actions button{margin:0}.brand-lockup strong{font-size:22px}.privi-hero{border-radius:20px}}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{scroll-behavior:auto!important;animation:none!important;transition:none!important}}
