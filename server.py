@@ -123,6 +123,24 @@ class Handler(SimpleHTTPRequestHandler):
                 requests=supa("/rest/v1/privi_payment_requests?"+urlencode(request_filter),jwt=jwt) or []
                 queue=supa("/rest/v1/privi_payment_requests?"+urlencode({"select":"id,utr,status,submitted_at","status":"eq.pending","order":"submitted_at.asc","limit":"50"}),jwt=jwt) if owner else []
                 return self.response_json(200,{"email":u.get("email"),"owner":owner,"active":active or owner,"valid_until":member[0]["valid_until"] if member else None,"sales_open":sales,"upi_id":UPI if sales else None,"requests":requests,"queue":queue})
+            if method=="GET" and path=="upload-config":
+                if not owner:raise AccountError(403,"Founder account required.")
+                return self.response_json(200,{"url":SUPABASE,"publishable_key":PUBLISHABLE,"user_id":uid,"max_bytes":52428800})
+            if method=="POST" and path=="register-film":
+                if not owner:raise AccountError(403,"Founder account required.")
+                body=self.customer_body()
+                name=body.get("path","");title=body.get("title","");description=body.get("description","")
+                if not isinstance(name,str) or not isinstance(title,str) or not isinstance(description,str) or not 1<=len(title.strip())<=150 or len(description)>1000:
+                    raise AccountError(400,"Invalid film details.")
+                result=rpc("privi_register_film",{"p_path":name,"p_title":title,"p_description":description})
+                return self.response_json(200,{"id":result})
+            if method=="POST" and path=="publish-film":
+                if not owner:raise AccountError(403,"Founder account required.")
+                body=self.customer_body()
+                if not isinstance(body.get("id"),str) or not re.fullmatch(r"[0-9a-fA-F-]{36}",body["id"]) or type(body.get("published")) is not bool:
+                    raise AccountError(400,"Invalid publication decision.")
+                result=rpc("privi_set_film_published",{"p_id":body["id"],"p_published":body["published"]})
+                return self.response_json(200,{"published":result})
             if method=="GET" and path=="films":
                 if not STREAMING:raise AccountError(503,"Private catalogue is not enabled.")
                 films=supa("/rest/v1/privi_films?"+urlencode({"select":"id,title,description,published","order":"created_at.desc","limit":"50"}),jwt=jwt) or []
@@ -167,7 +185,7 @@ class Handler(SimpleHTTPRequestHandler):
         path=urlsplit(self.path).path
         if path.startswith("/api/customer/"):return self.customer(path.removeprefix("/api/customer/"),"GET")
         if path=="/api/health":
-            return self.response_json(200,{"status":"ok","version":"public-creator-6","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
+            return self.response_json(200,{"status":"ok","version":"public-creator-7","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
         if path=="/film-studio.html" and not CREATOR:return self.send_error(503,"Creator not yet enabled")
         if path=="/api/session":return self.response_json(200,self.session())
         if path=="/api/catalog":return self.response_json(200,[])
