@@ -1,0 +1,71 @@
+"""Optional local open-source film production. Run on your own GPU computer, not Render."""
+import argparse,json,pathlib,re,subprocess,sys,shutil,math
+CAST=["Investigator","Explorer","Spirit","Guardian","Detective","Hero"]
+def run(args, cwd=None):
+    subprocess.run([str(x) for x in args],cwd=cwd,check=True)
+def read_project(path):
+    p=json.loads(path.read_text(encoding="utf-8"))
+    raw=p.get("story","").strip()
+    if not raw or len(raw)>35000:raise ValueError("Story must contain 1 to 35000 characters")
+    cast=", ".join(CAST[i] for i in p.get("cast",[]) if type(i) is int and 0<=i<len(CAST))
+    cast=(cast+" "+str(p.get("custom",""))[:300]).strip()
+    chunks=[]; words=raw.split()
+    for i in range(0,len(words),35):chunks.append(" ".join(words[i:i+35]))
+    prompts=[{"narration":c,"prompt":"Photorealistic fictional cinematic "+str(p.get("genre","Horror"))[:30]+". Consistent cast: "+cast+". Show this scene visually: "+c} for c in chunks]
+    return p,prompts
+def main():
+    a=argparse.ArgumentParser()
+    a.add_argument("project",type=pathlib.Path)
+    a.add_argument("--out",type=pathlib.Path,default=pathlib.Path("privi_output"))
+    a.add_argument("--wan",type=pathlib.Path,help="Installed Wan2.2 checkout")
+    a.add_argument("--weights",type=pathlib.Path,help="Wan2.2-TI2V-5B weights")
+    a.add_argument("--reference-image",type=pathlib.Path,help="Optional authorized fictional character reference")
+    a.add_argument("--voice",type=pathlib.Path,help="Your own voice sample")
+    a.add_argument("--consent",action="store_true",help="Confirm permission to synthesize this voice")
+    a.add_argument("--language",choices=["en","hi"],default="en")
+    a.add_argument("--voice-device",choices=["cpu","cuda"],default="cpu")
+    a.add_argument("--max-shots",type=int,default=3,help="Explicit local compute limit")
+    a.add_argument("--render",action="store_true",help="Actually run installed local AI; otherwise export shot plan")
+    args=a.parse_args();out=args.out.resolve();out.mkdir(parents=True,exist_ok=True)
+    p,shots=read_project(args.project)
+    (out/"shot-plan.json").write_text(json.dumps(shots,ensure_ascii=False,indent=2),encoding="utf-8")
+    print(len(shots),"shots planned; all story text preserved. Target minutes:",p.get("length"))
+    if not args.render:return
+    if len(shots)>args.max_shots:raise SystemExit("Shot count exceeds limit; explicitly increase --max-shots or split project.")
+    if not args.wan or not args.weights:raise SystemExit("Install Wan and supply --wan and --weights.")
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):raise SystemExit("Install FFmpeg and ffprobe.")
+    if args.voice and (not args.consent or not args.voice.is_file()):raise SystemExit("Voice sample and consent required.")
+    wan=args.wan.resolve();weights=args.weights.resolve()
+    if not (wan/"generate.py").is_file() or not weights.is_dir():raise SystemExit("Wan installation or weights missing.")
+    if args.reference_image and not args.reference_image.is_file():raise SystemExit("Reference image not found.")
+    if args.voice:
+        import torch,torchaudio
+        if args.language=="en":
+            from chatterbox.tts import ChatterboxTTS
+            model=ChatterboxTTS.from_pretrained(device=args.voice_device)
+        else:
+            from chatterbox.mtl_tts import ChatterboxMultilingualTTS
+            model=ChatterboxMultilingualTTS.from_pretrained(device=args.voice_device)
+        for i,shot in enumerate(shots):
+            kwargs={"audio_prompt_path":str(args.voice.resolve())}
+            if args.language!="en":kwargs["language_id"]=args.language
+            wav=model.generate(shot["narration"],**kwargs)
+            torchaudio.save(str(out/f"voice-{i:04}.wav"),wav.cpu(),model.sr)
+        del model
+        if torch.cuda.is_available():torch.cuda.empty_cache()
+    segments=[]
+    for i,shot in enumerate(shots):
+        video=out/f"shot-{i:04}.mp4";final=out/f"segment-{i:04}.mp4"
+        cmd=[sys.executable,wan/"generate.py","--task","ti2v-5B","--size","1280*704","--ckpt_dir",weights,"--offload_model","True","--convert_model_dtype","--t5_cpu","--prompt",shot["prompt"],"--save_file",video]
+        if args.reference_image:cmd+=["--image",args.reference_image.resolve()]
+        run(cmd,cwd=wan)
+        if args.voice:
+            audio=out/f"voice-{i:04}.wav"
+            duration=float(subprocess.check_output(["ffprobe","-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",str(audio)],text=True))
+            run(["ffmpeg","-y","-stream_loop","-1","-i",video,"-i",audio,"-t",str(duration),"-map","0:v:0","-map","1:a:0","-vf","scale=1280:704:force_original_aspect_ratio=decrease,pad=1280:704:(ow-iw)/2:(oh-ih)/2,fps=24","-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac","-ar","48000","-ac","2",final])
+        else:run(["ffmpeg","-y","-i",video,"-an","-vf","scale=1280:704:force_original_aspect_ratio=decrease,pad=1280:704:(ow-iw)/2:(oh-ih)/2,fps=24","-c:v","libx264","-pix_fmt","yuv420p",final])
+        segments.append(final)
+    listing=out/"concat.txt";listing.write_text("".join("file '"+x.name+"'\n" for x in segments),encoding="utf-8")
+    run(["ffmpeg","-y","-f","concat","-safe","1","-i",listing,"-c","copy",out/"privi-cinematic.mp4"])
+    print("Created",out/"privi-cinematic.mp4")
+if __name__=="__main__":main()
