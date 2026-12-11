@@ -1,4 +1,4 @@
-import json,pathlib,sys,tempfile,unittest,subprocess
+import json,pathlib,sys,tempfile,unittest,subprocess,http.client,threading
 from unittest.mock import patch
 from uuid import uuid4
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]/"local-ai"))
@@ -55,6 +55,37 @@ class FilmTests(unittest.TestCase):
             subprocess.run(["ffmpeg","-v","error","-y","-f","lavfi","-i",source,"-f","lavfi","-i","anullsrc=r=48000:cl=stereo","-t","3","-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac",str(target)],check=True)
         with self.assertRaises(ValueError):pipeline.validate_motion(static)
         pipeline.validate_motion(moving)
+    def test_private_service_http_contract(self):
+        server=service.ThreadingHTTPServer(("127.0.0.1",0),service.Handler)
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        token="x"*48
+        def req(method,path,uid,body=None,auth=True):
+            conn=http.client.HTTPConnection("127.0.0.1",server.server_port,timeout=5)
+            headers={"X-Privi-User":uid,"Content-Type":"application/json"}
+            if auth:headers["Authorization"]="Bearer "+token
+            try:
+                conn.request(method,path,body=json.dumps(body) if body is not None else None,headers=headers)
+                r=conn.getresponse();return r.status,json.loads(r.read())
+            finally:conn.close()
+        try:
+            with patch.object(service,"TOKEN",token):
+                self.assertEqual(req("POST","/projects",self.uid,{},False)[0],403)
+                status,result=req("POST","/projects",self.uid,{"plan":fixture(),"request_id":str(uuid4())})
+                self.assertEqual(status,200)
+                path="/projects/"+result["id"]
+                self.assertEqual(req("GET",path,self.uid)[0],200)
+                self.assertEqual(req("GET",path,self.other)[0],404)
+                self.assertEqual(req("POST",path+"/video",self.uid,{})[0],400)
+        finally:server.shutdown();server.server_close();thread.join(timeout=3)
+    def test_actual_movie_assembly_with_motion_fixture(self):
+        root=self.create();out=root/"video";out.mkdir()
+        clip=out/"clip-0000.mp4"
+        subprocess.run(["ffmpeg","-v","error","-y","-f","lavfi","-i","testsrc2=s=160x90:r=24","-f","lavfi","-i","anullsrc=r=48000:cl=stereo","-t","3","-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac",str(clip)],check=True)
+        atomic_json(out/"manifest.json",[{"file":clip.name,"sha256":file_digest(clip),"duration":3,"index":1}])
+        pipeline.assemble_stage(root)
+        self.assertTrue((root/"movie.mp4").is_file())
+        pipeline.validate_motion(root/"movie.mp4")
+        self.assertTrue((root/"score.wav").is_file())
     def test_generated_score_and_cues(self):
         from wave import open as wave_open
         cues=scene_cues([{"text":"Arjun walks. Thunder."}],[{"duration":3}])
