@@ -140,7 +140,7 @@ def validate_motion(clip):
     if len(hashes)<3:raise ValueError("No useful frame variation; reject still output")
 
 def assemble_stage(root):
-    _,shots=plan(root);out=root/"video";entries=load(out/"manifest.json")
+    p,shots=plan(root);out=root/"video";entries=load(out/"manifest.json")
     if len(entries)!=len(shots):raise ValueError("Missing generated clips")
     for i,x in enumerate(entries):
         if x["file"]!=f"clip-{i:04}.mp4" or file_digest(out/x["file"])!=x["sha256"]:raise ValueError("Changed clip")
@@ -149,7 +149,13 @@ def assemble_stage(root):
     pending=root/"movie.pending.mp4"
     try:
         run(["ffmpeg","-y","-f","concat","-safe","1","-i",listing,"-c","copy","-movflags","+faststart",pending])
-        validate_motion(pending);pending.replace(root/"movie.mp4")
+        from movie_audio import make_score,scene_cues
+        music=root/"score.wav";mixed=root/"mixed.pending.mp4"
+        try:
+            make_score(music,clip_duration(pending),p.get("genre",""),scene_cues(p["scenes"],entries))
+            run(["ffmpeg","-y","-i",pending,"-i",music,"-filter_complex","[0:a][1:a]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]","-map","0:v:0","-map","[a]","-c:v","copy","-c:a","aac","-movflags","+faststart",mixed])
+            validate_motion(mixed);mixed.replace(root/"movie.mp4")
+        finally:mixed.unlink(missing_ok=True)
     finally:pending.unlink(missing_ok=True)
 
 def main():
