@@ -1,0 +1,45 @@
+name: PRIVI Studio Export Regression
+on:
+  push:
+    branches: [main, 'fix/studio-export-reliability']
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  studio:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate studio script and recording finalization
+        run: |
+          node <<'JS'
+          const fs=require('node:fs'), vm=require('node:vm'), assert=require('node:assert/strict');
+          const html=fs.readFileSync('public/film-studio.html','utf8');
+          const scripts=[...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map(m=>m[1]).filter(s=>s.trim());
+          for(const s of scripts) new vm.Script(s);
+          const script=scripts.find(s=>s.includes('function finishRecording'));
+          assert.ok(script);
+          const fn=script.split('\n').find(l=>l.startsWith('function finishRecording('));
+          const finish=vm.runInNewContext(fn+';finishRecording',{Promise,setTimeout,clearTimeout,Error});
+          class Recorder extends EventTarget {
+            constructor(state='recording',fail=false){super();this.state=state;this.fail=fail;this.calls=0;}
+            stop(){this.calls++;if(this.fail)throw Error('encoder failed');this.state='inactive';queueMicrotask(()=>this.dispatchEvent(new Event('stop')));}
+          }
+          (async()=>{
+            let r=new Recorder();await finish(r);assert.equal(r.calls,1);
+            r=new Recorder('inactive');await finish(r);assert.equal(r.calls,0);
+            r=new Recorder('recording',true);await assert.rejects(finish(r),/encoder failed/);
+            const cinema=script.slice(script.indexOf('async function playCinema('),script.indexOf('function finishRecording('));
+            const storyboard=script.slice(script.indexOf('async function play(exporting)'),script.indexOf('if(nativeReady)$("download").onclick'));
+            for(const mode of [cinema,storyboard]){
+              const success=mode.indexOf('if(exporting&&!job.stop&&chunks.length)');
+              assert.ok(success>0);
+              assert.ok(!mode.slice(0,success).includes('clearFinishedMovie()'));
+              assert.ok(mode.slice(success).includes('clearFinishedMovie();downloadUrl='));
+              assert.ok(mode.includes('No video recorded'));
+              assert.ok(mode.includes('buttons.forEach(id=>$(id).disabled=false)'));
+            }
+            console.log('Studio script and export regression checks passed.');
+          })().catch(e=>{console.error(e);process.exitCode=1});
+          JS
