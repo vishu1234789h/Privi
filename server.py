@@ -339,8 +339,7 @@ class Handler(SimpleHTTPRequestHandler):
         if path=="/api/jobs":
             return self.response_json(200,[]) if self.owner() else self.response_json(403,{"error":"Owner login required."})
         if path=="/icon.webp":
-            m=re.search(r'data:image/webp;base64,([A-Za-z0-9+/=]+)',(ROOT/"index.html").read_text())
-            if m:return self.response(200,base64.b64decode(m.group(1)),"image/webp")
+            self.send_response(302);self.send_header("Location","/brand.svg");self.send_header("Cache-Control","no-store");self.end_headers();return
         if path.startswith("/api/"):return self.response_json(503,{"error":"This feature is not available on the free pilot."})
         if path not in STATIC_PATHS:
             self.send_error(404);return
