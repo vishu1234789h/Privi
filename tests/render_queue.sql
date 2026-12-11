@@ -10,7 +10,7 @@ create function privi_private.is_owner() returns boolean language sql stable as 
 create table public.privi_movie_plans(id uuid primary key,customer_id uuid not null,title text not null,duration_minutes integer not null,plan jsonb not null);
 create table public.privi_plan_grants(id uuid primary key,customer_id uuid not null,movies_remaining integer not null,valid_until timestamptz,max_minutes integer);
 \ir ../database/010_render_jobs.sql
-\ir ../database/staged/render_worker_queue.sql
+\ir ../supabase/migrations/20261211143223_private_render_worker_queue.sql
 do $$
 declare customer uuid:=gen_random_uuid(); grant_id uuid:=gen_random_uuid(); draft_id uuid:=gen_random_uuid();
  job uuid; token1 uuid; token2 uuid; token3 uuid; result record; key text;
