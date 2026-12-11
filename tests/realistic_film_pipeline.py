@@ -1,5 +1,5 @@
 import json,pathlib,sys,tempfile,unittest,subprocess,http.client,threading
-from unittest.mock import patch
+from unittest.mock import patch,Mock
 from uuid import uuid4
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]/"local-ai"))
 import realistic_pipeline as pipeline
@@ -86,6 +86,53 @@ class FilmTests(unittest.TestCase):
         self.assertTrue((root/"movie.mp4").is_file())
         pipeline.validate_motion(root/"movie.mp4")
         self.assertTrue((root/"score.wav").is_file())
+    def test_persistent_fifo_and_project_list(self):
+        a=self.create();b=self.create()
+        with patch.object(service,"config",return_value={}):
+            self.assertEqual(service.start(a,"cast")["status"],"queued")
+            self.assertEqual(service.start(b,"cast")["queue_position"],2)
+            self.assertEqual(service.start(a,"cast")["queue_position"],1)
+        self.assertEqual(len(service.list_projects(self.uid)),2)
+        self.assertEqual(service.list_projects(self.other),[])
+        with patch.object(service,"config",return_value={}),patch.object(service.threading,"Thread") as thread,patch.object(service,"ACTIVE",None):
+            self.assertTrue(service.dispatch_once())
+            self.assertEqual(service.state(a)["status"],"running")
+            self.assertEqual(service.state(b)["status"],"queued")
+            self.assertFalse(service.dispatch_once())
+            thread.assert_called_once()
+    def test_automatic_approval_and_real_stage_counts(self):
+        root=self.create();options=self.candidates(root)
+        with patch.object(service,"config",return_value={}):
+            state=service.approve(root,"approve-cast",{"selection":{"Arjun":options[0]["file"]},"automatic":True})
+        self.assertEqual(state["status"],"queued")
+        self.assertEqual(state["stage"],"scenes")
+        self.assertEqual(state["completed_stages"],1)
+        self.assertTrue(state["automatic"])
+        scene=root/"scenes";scene.mkdir()
+        frame=scene/"scene-0001.png";frame.write_bytes(b"fixture")
+        atomic_json(scene/"manifest.json",[{"index":1,"file":frame.name,"sha256":file_digest(frame),"status":"generated"}])
+        service.update(root,status="running",stage="scenes")
+        pipeline.report(root,"scenes","Scene keyframes",1,1)
+        self.assertEqual(service.public_state(root)["detail"]["completed"],1)
+        fake=Mock();fake.wait.return_value=0
+        with patch.object(service.subprocess,"Popen",return_value=fake):
+            service.execute(root,"scenes",{})
+        self.assertEqual(service.state(root)["stage"],"video")
+        self.assertEqual(service.state(root)["status"],"queued")
+        self.assertTrue((root/"scenes-approved.json").exists())
+        service.update(root,status="running",stage="video")
+        with patch.object(service.subprocess,"Popen",return_value=fake):
+            service.execute(root,"video",{})
+        self.assertEqual(service.state(root)["stage"],"render")
+        self.assertEqual(service.state(root)["status"],"queued")
+    def test_failed_stage_never_publishes_movie(self):
+        root=self.create()
+        service.update(root,status="running",stage="render")
+        fake=Mock();fake.wait.return_value=1
+        with patch.object(service.subprocess,"Popen",return_value=fake):
+            service.execute(root,"render",{})
+        self.assertEqual(service.state(root)["status"],"failed")
+        self.assertFalse((root/"movie.mp4").exists())
     def test_generated_score_and_cues(self):
         from wave import open as wave_open
         cues=scene_cues([{"text":"Arjun walks. Thunder."}],[{"duration":3}])
