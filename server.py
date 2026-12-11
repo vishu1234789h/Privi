@@ -6,6 +6,7 @@ from http.cookies import SimpleCookie
 ROOT=pathlib.Path(__file__).resolve().parent/"public"
 TOKEN=os.environ.get("PRIVI_OWNER_TOKEN","")
 EMAIL=os.environ.get("PRIVI_OWNER_EMAIL","").strip().lower()
+CREATOR=os.environ.get("PRIVI_CREATOR_ENABLED","0")=="1"
 KEY=hmac.new(TOKEN.encode(),b"privi-session-v1",hashlib.sha256).digest()
 LOCK=threading.Lock()
 attempts=[]
@@ -52,7 +53,8 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         path=urlsplit(self.path).path
         if path=="/api/health":
-            return self.response_json(200,{"status":"ok","version":"public-creator-3","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL)})
+            return self.response_json(200,{"status":"ok","version":"public-creator-3","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR})
+        if path=="/film-studio.html" and not CREATOR:return self.send_error(503,"Creator not yet enabled")
         if path=="/api/session":return self.response_json(200,self.session())
         if path=="/api/catalog":return self.response_json(200,[])
         if path=="/api/jobs":
