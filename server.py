@@ -1,11 +1,15 @@
 """PRIVI free pilot: owner login and public illustrated cinema. No live billing or paid AI."""
-import os,json,pathlib,time,secrets,hmac,hashlib,re,base64,threading,datetime
+import os,json,pathlib,time,secrets,hmac,hashlib,re,base64,threading,datetime,socket,logging
 from http.server import ThreadingHTTPServer,SimpleHTTPRequestHandler
 from urllib.parse import urlsplit, urlencode, quote
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 from http.cookies import SimpleCookie
 ROOT=pathlib.Path(__file__).resolve().parent/"public"
+PUBLIC_ORIGIN=os.environ.get("PRIVI_PUBLIC_ORIGIN","https://privi-cinema-demo.onrender.com").rstrip("/")
+STATIC_PATHS=frozenset(("/index.html","/privacy.html","/manifest.json","/sw.js","/film-studio.html","/classic-studio.html","/account.html","/neural-voice-worker.js","/cinema3d.js"))
+logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
+LOG=logging.getLogger("privi")
 TOKEN=os.environ.get("PRIVI_OWNER_TOKEN","")
 EMAIL=os.environ.get("PRIVI_OWNER_EMAIL","").strip().lower()
 CREATOR=os.environ.get("PRIVI_CREATOR_ENABLED","0")=="1"
@@ -94,9 +98,18 @@ def allow_attempt():
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self,*args,**kwargs):
         super().__init__(*args,directory=str(ROOT),**kwargs)
+    def setup(self):
+        self.request.settimeout(20)
+        super().setup()
+    def log_request(self,code="-",size="-"):
+        # Do not log query strings, credentials, cookies or request bodies.
+        path=urlsplit(self.path).path if self.path else "/"
+        safe=re.sub(r"[^A-Za-z0-9/_\\.-]","_",path)[:120]
+        LOG.info("method=%s path=%s status=%s",self.command,safe,code)
     def end_headers(self):
         self.send_header("X-Content-Type-Options","nosniff")
         self.send_header("Referrer-Policy","no-referrer")
+        self.send_header("Strict-Transport-Security","max-age=31536000")
         self.send_header("X-Frame-Options","DENY")
         self.send_header("Permissions-Policy","camera=(), microphone=(self), geolocation=()" if urlsplit(self.path).path in ("/film-studio.html","/classic-studio.html") else "camera=(), microphone=(), geolocation=()")
         super().end_headers()
@@ -122,12 +135,19 @@ class Handler(SimpleHTTPRequestHandler):
         self.response(status,json.dumps(value).encode(),"application/json",cookie)
     def customer_body(self,max_size=4096):
         try:
-            n=int(self.headers.get("Content-Length","0"))
+            lengths=self.headers.get_all("Content-Length") or []
+            if self.headers.get("Transfer-Encoding") is not None or len(lengths)!=1 or not re.fullmatch(r"[0-9]{1,9}",lengths[0]):raise ValueError()
+            n=int(lengths[0])
             if not 0<n<=max_size:raise ValueError()
-            body=json.loads(self.rfile.read(n))
+            if self.headers.get_content_type()!="application/json":raise ValueError()
+            raw=self.rfile.read(n)
+            if len(raw)!=n:raise ValueError()
+            body=json.loads(raw)
             if not isinstance(body,dict):raise ValueError()
             return body
-        except (ValueError,TypeError,OverflowError):raise AccountError(400,"Invalid request.")
+        except (ValueError,TypeError,OverflowError,socket.timeout):
+            self.close_connection=True
+            raise AccountError(400,"Invalid request.")
     def customer_jwt(self):
         token=self.headers.get("Authorization","")
         if not token:
@@ -285,9 +305,10 @@ class Handler(SimpleHTTPRequestHandler):
         except AccountError as e:return self.response_json(e.status,{"error":str(e)})
         except Exception:return self.response_json(503,{"error":"Account service unavailable."})
     def do_HEAD(self):
-        if urlsplit(self.path).path=="/api/health":
-            return self.response_json(200,{"status":"ok"})
-        return super().do_HEAD()
+        path=urlsplit(self.path).path
+        if path in STATIC_PATHS or path in ("/","/membership.html","/icon.webp","/api/health"):
+            return self.do_GET()
+        return self.response_json(405,{"error":"HEAD not supported for this resource."})
     def do_GET(self):
         path=urlsplit(self.path).path
         if path=="/":
@@ -300,7 +321,7 @@ class Handler(SimpleHTTPRequestHandler):
             if asset:return self.response(200,asset[0],asset[1])
             return self.response_json(503,{"error":"Reference temporarily unavailable."})
         if path=="/api/health":
-            return self.response_json(200,{"status":"ok","version":"launch-reliability-27","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
+            return self.response_json(200,{"status":"ok","version":"production-foundation-28","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
         if path in ("/film-studio.html","/classic-studio.html") and not CREATOR:return self.send_error(503,"Creator not yet enabled")
         if path=="/api/session":return self.response_json(200,self.session())
         if path=="/api/catalog":return self.response_json(200,[])
@@ -310,12 +331,12 @@ class Handler(SimpleHTTPRequestHandler):
             m=re.search(r'data:image/webp;base64,([A-Za-z0-9+/=]+)',(ROOT/"index.html").read_text())
             if m:return self.response(200,base64.b64decode(m.group(1)),"image/webp")
         if path.startswith("/api/"):return self.response_json(503,{"error":"This feature is not available on the free pilot."})
-        if path not in ("/","/index.html","/privacy.html","/manifest.json","/sw.js","/membership.html","/film-studio.html","/classic-studio.html","/account.html","/neural-voice-worker.js","/cinema3d.js"):
+        if path not in STATIC_PATHS:
             self.send_error(404);return
         super().do_GET()
     def do_POST(self):
         path=urlsplit(self.path).path
-        if self.headers.get("X-Privi-Request")!="1" or self.headers.get("Sec-Fetch-Site") not in (None,"same-origin","none"):
+        if self.headers.get("X-Privi-Request")!="1" or self.headers.get("Sec-Fetch-Site") not in (None,"same-origin","none") or self.headers.get("Origin") not in (None,PUBLIC_ORIGIN):
             return self.response_json(403,{"error":"Invalid request origin."})
         if path.startswith("/api/customer/"):return self.customer(path.removeprefix("/api/customer/"),"POST")
         if path=="/api/logout":
@@ -325,9 +346,7 @@ class Handler(SimpleHTTPRequestHandler):
         if not EMAIL or len(TOKEN)<24:return self.response_json(503,{"error":"Owner login not configured."})
         if not allow_attempt():return self.response_json(429,{"error":"Too many sign-in attempts. Try again later."})
         try:
-            n=int(self.headers.get("Content-Length","0"))
-            if not 0<n<=4096:raise ValueError()
-            data=json.loads(self.rfile.read(n))
+            data=self.customer_body()
             email=str(data.get("email","")).strip().lower()
             supplied=str(data.get("token",""))
             good=hmac.compare_digest(email.encode(),EMAIL.encode()) and hmac.compare_digest(supplied.encode(),TOKEN.encode())
