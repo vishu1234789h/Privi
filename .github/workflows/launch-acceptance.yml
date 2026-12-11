@@ -31,13 +31,16 @@ jobs:
           ffprobe -version
       - name: Verify exported media streams
         run: |
-          for file in privi-smoke-test.*; do
+          for file in privi-smoke-test*.mp4 privi-smoke-test*.webm; do
+            [ -f "$file" ] || continue
             ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$file" | grep -E '.+'
             ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "$file" | grep -E '.+'
           done
       - uses: actions/upload-artifact@v4
         with:
           name: privi-launch-smoke-recording
-          path: privi-smoke-test.*
+          path: |
+            privi-smoke-test*.mp4
+            privi-smoke-test*.webm
           if-no-files-found: error
           retention-days: 7
