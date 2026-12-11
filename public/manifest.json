@@ -1,1 +1,1 @@
-{"name":"PRIVI Cinema Demo","short_name":"PRIVI","start_url":"/","display":"standalone","background_color":"#160f24","theme_color":"#160f24"}
+{"name":"PRIVI Cinema Demo","short_name":"PRIVI","start_url":"/","display":"standalone","background_color":"#160f24","theme_color":"#160f24","icons":[{"src":"/icon.webp","sizes":"any","type":"image/webp","purpose":"any"}],"id":"/"}
