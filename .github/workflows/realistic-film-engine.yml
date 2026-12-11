@@ -1,7 +1,7 @@
 name: PRIVI Realistic Film Engine
 on:
   push:
-    branches: [main, 'fix/realistic-film-engine-36']
+    branches: [main, 'fix/realistic-film-engine-36', 'fix/automatic-film-workflow-37']
   pull_request:
     branches: [main]
 permissions:
@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+      - run: command -v ffmpeg >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y ffmpeg)
       - run: python3 -m py_compile server.py local-ai/realistic_pipeline.py local-ai/film_service.py local-ai/movie_audio.py
       - run: python3 tests/realistic_film_pipeline.py
       - run: python3 tests/native_speaking_video.py
