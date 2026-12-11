@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" role="img" aria-labelledby="title">
+<title id="title">PRIVI Cinema — cinematic P mark</title>
+<defs><linearGradient id="bg" x2="1" y2="1"><stop stop-color="#25213c"/><stop offset="1" stop-color="#090b16"/></linearGradient><linearGradient id="metal" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#fff0c2"/><stop offset=".48" stop-color="#dfad65"/><stop offset="1" stop-color="#a76b35"/></linearGradient></defs>
+<rect width="192" height="192" rx="38" fill="url(#bg)"/>
+<rect x="8" y="8" width="176" height="176" rx="32" fill="none" stroke="#c7a375" stroke-opacity=".46" stroke-width="2"/>
+<circle cx="96" cy="96" r="59" fill="none" stroke="#ab8ecf" stroke-opacity=".45" stroke-width="2" stroke-dasharray="5 7"/>
+<path fill="url(#metal)" d="M63 144V48h42c27 0 43 15 43 36s-16 36-43 36H86v24zm23-75v30h18c13 0 21-5 21-15s-8-15-21-15z"/>
+<path d="M95 73l19 11-19 11z" fill="#f9e4b0"/>
+<path d="M145 32l3 9 9 3-9 3-3 9-3-9-9-3 9-3z" fill="#f9dfaa"/>
+</svg>
