@@ -1,0 +1,32 @@
+name: PRIVI Launch Acceptance
+on:
+  push:
+    branches: [main, 'fix/launch-reliability-27']
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save --package-lock=false playwright@1.51.1 three@0.180.0
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/cinema-smoke.mjs
+      - name: Verify exported media streams
+        run: |
+          for file in privi-smoke-test.*; do
+            ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$file" | grep -E '.+'
+            ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "$file" | grep -E '.+'
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: privi-launch-smoke-recording
+          path: privi-smoke-test.*
+          if-no-files-found: error
+          retention-days: 7
