@@ -285,7 +285,7 @@ class Handler(SimpleHTTPRequestHandler):
             if asset:return self.response(200,asset[0],asset[1])
             return self.response_json(503,{"error":"Reference temporarily unavailable."})
         if path=="/api/health":
-            return self.response_json(200,{"status":"ok","version":"android-media-test-18","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
+            return self.response_json(200,{"status":"ok","version":"auth-and-voice-fixes-19","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
         if path in ("/film-studio.html","/classic-studio.html") and not CREATOR:return self.send_error(503,"Creator not yet enabled")
         if path=="/api/session":return self.response_json(200,self.session())
         if path=="/api/catalog":return self.response_json(200,[])
