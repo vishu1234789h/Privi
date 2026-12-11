@@ -86,6 +86,7 @@ def process_job(queue,storage,bucket,row,args):
     key=f"{customer}/{job}/{token}.mp4"
     uploaded=False
     completed=False
+    completion_attempted=False
     try:
         with Heartbeat(queue,job,token) as lease, tempfile.TemporaryDirectory(prefix="privi-job-") as work:
             root=pathlib.Path(work)
@@ -111,21 +112,28 @@ def process_job(queue,storage,bucket,row,args):
             lease.progress=99
             lease.check()
             # Mark complete only after private upload succeeds and the current token still owns the lease.
-            if not queue.finish(job,token,"completed",key):raise LeaseLost("completion rejected")
+            completion_attempted=True
+            if not queue.finish(job,token,"completed",key):
+                completion_attempted=False
+                raise LeaseLost("completion rejected")
             completed=True
             print("Completed render job",job,flush=True)
     except LeaseLost:
         print("Lost render lease; stale result discarded",job,flush=True)
     except Exception:
-        try:queue.finish(job,token,"failed",None,"renderer_or_storage_failed")
-        except Exception:pass
+        # A connection loss during completion may have occurred after DB commit.
+        # Never refund or delete a potentially completed result until reconciliation.
+        if not completion_attempted:
+            try:queue.finish(job,token,"failed",None,"renderer_or_storage_failed")
+            except Exception:pass
         print("Render job failed",job,flush=True)
     finally:
         if uploaded and not completed:
-            try:storage.delete_object(Bucket=bucket,Key=key)
-            except Exception:
-                # A private orphan may remain; storage lifecycle policy must remove abandoned outputs.
-                print("Private orphan cleanup required",job,flush=True)
+            if completion_attempted:
+                print("Completion outcome uncertain; retain private output for reconciliation",job,flush=True)
+            else:
+                try:storage.delete_object(Bucket=bucket,Key=key)
+                except Exception:print("Private orphan reconciliation required",job,flush=True)
     return completed
 
 def main():
