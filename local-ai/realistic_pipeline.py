@@ -16,6 +16,10 @@ def plan(root):
     if p.get("visualStyle") not in STYLES:raise ValueError("Select a realistic cinematic style")
     if not 1<=len(shots)<=48:raise ValueError("Select 1–48 shots")
     make_options(p,count=4)
+    if len(p["characters"])>8:raise ValueError("Use up to eight characters per film")
+    for s in p["scenes"]:
+        if not isinstance(s.get("text"),str) or not s["text"].strip() or not isinstance(s.get("voiceLine",""),str):raise ValueError("Invalid shot text")
+        if len(s.get("voiceLine",""))>160:raise ValueError("Split long dialogue into short speaking shots")
     return p,shots
 
 def cast_stage(root,model,seed=42):
