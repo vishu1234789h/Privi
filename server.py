@@ -170,6 +170,14 @@ class Handler(SimpleHTTPRequestHandler):
                     supa(target,"DELETE",jwt=jwt)
                     return self.response_json(200,{"ok":True})
                 return self.response_json(200,{"plan":rows[0]["plan"]})
+            if method=="GET" and path=="render-history":
+                params={"select":"id,title,duration_minutes,status,progress,created_at,finished_at,refunded","customer_id":"eq."+uid,"order":"created_at.desc","limit":"50"}
+                jobs=supa("/rest/v1/privi_render_jobs?"+urlencode(params),jwt=jwt) or []
+                return self.response_json(200,{"jobs":jobs,"renderer_online":False})
+            if method=="GET" and path=="order-history":
+                params={"select":"id,mode_code,amount_paise,status,created_at,reviewed_at","customer_id":"eq."+uid,"order":"created_at.desc","limit":"50"}
+                orders=supa("/rest/v1/privi_mode_orders?"+urlencode(params),jwt=jwt) or []
+                return self.response_json(200,{"orders":orders,"checkout_open":False})
             if method=="GET" and path=="entitlements":
                 return self.response_json(200,{"grants":supa("/rest/v1/privi_plan_grants?"+urlencode({"select":"mode_code,movies_remaining,valid_until","customer_id":"eq."+uid}),jwt=jwt) or [],"sales_open":False,"generation_available":False})
             if method=="GET" and path=="owner-overview":
@@ -241,7 +249,7 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_response(302);self.send_header("Location","/account.html#plans");self.send_header("Cache-Control","no-store");self.end_headers();return
         if path.startswith("/api/customer/"):return self.customer(path.removeprefix("/api/customer/"),"GET")
         if path=="/api/health":
-            return self.response_json(200,{"status":"ok","version":"private-drafts-10","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
+            return self.response_json(200,{"status":"ok","version":"generation-ledger-11","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
         if path in ("/film-studio.html","/classic-studio.html") and not CREATOR:return self.send_error(503,"Creator not yet enabled")
         if path=="/api/session":return self.response_json(200,self.session())
         if path=="/api/catalog":return self.response_json(200,[])
