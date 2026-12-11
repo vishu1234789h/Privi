@@ -1,7 +1,7 @@
 name: PRIVI Launch Acceptance
 on:
   push:
-    branches: [main, 'fix/launch-reliability-27']
+    branches: [main, 'fix/launch-reliability-27', 'fix/cinematic-brand-30']
   pull_request:
     branches: [main]
 permissions:
