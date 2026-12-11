@@ -7,7 +7,7 @@ from urllib.error import HTTPError, URLError
 from http.cookies import SimpleCookie
 ROOT=pathlib.Path(__file__).resolve().parent/"public"
 PUBLIC_ORIGIN=os.environ.get("PRIVI_PUBLIC_ORIGIN","https://privi-cinema-demo.onrender.com").rstrip("/")
-STATIC_PATHS=frozenset(("/cast-1.jpg","/cast-2.jpg","/cast-3.jpg","/cast-4.jpg","/cast-5.jpg","/cast-6.jpg","/cast-7.jpg","/cast-8.jpg","/brand.svg","/brand.css","/index.html","/privacy.html","/manifest.json","/sw.js","/film-studio.html","/classic-studio.html","/account.html","/neural-voice-worker.js","/cinema3d.js"))
+STATIC_PATHS=frozenset(("/cast-hd-1.png","/cast-hd-1-thumb.jpg","/cast-hd-2.png","/cast-hd-2-thumb.jpg","/cast-hd-3.png","/cast-hd-3-thumb.jpg","/cast-hd-4.png","/cast-hd-4-thumb.jpg","/cast-hd-5.png","/cast-hd-5-thumb.jpg","/cast-hd-6.png","/cast-hd-6-thumb.jpg","/cast-hd-7.png","/cast-hd-7-thumb.jpg","/cast-hd-8.png","/cast-hd-8-thumb.jpg","/cast-1.jpg","/cast-2.jpg","/cast-3.jpg","/cast-4.jpg","/cast-5.jpg","/cast-6.jpg","/cast-7.jpg","/cast-8.jpg","/brand.svg","/brand.css","/index.html","/privacy.html","/manifest.json","/sw.js","/film-studio.html","/classic-studio.html","/account.html","/neural-voice-worker.js","/cinema3d.js"))
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
 LOG=logging.getLogger("privi")
 TOKEN=os.environ.get("PRIVI_OWNER_TOKEN","")
