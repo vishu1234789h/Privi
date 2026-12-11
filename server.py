@@ -32,23 +32,26 @@ REFERENCE_ASSETS={
 }
 REFERENCE_CACHE={}
 REFERENCE_LOCK=threading.Lock()
+REFERENCE_KEY_LOCKS={key:threading.Lock() for key in REFERENCE_ASSETS}
 def reference_asset(key):
     if key not in REFERENCE_ASSETS:return None
-    with REFERENCE_LOCK:
-        cached=REFERENCE_CACHE.get(key)
+    # Only serialize requests for the same asset. A failed external image must
+    # not block requests for the other characters.
+    with REFERENCE_KEY_LOCKS[key]:
+        with REFERENCE_LOCK:cached=REFERENCE_CACHE.get(key)
         if cached and cached[0]>time.monotonic():return cached[1]
         url,mime=REFERENCE_ASSETS[key]
         try:
-            req=Request(url,headers={"User-Agent":"PRIVI-Cinema-Free-Reference/15 (public Wikimedia reference media; https://privi-cinema-demo.onrender.com)","Accept":mime})
-            with urlopen(req,timeout=8) as response:
+            req=Request(url,headers={"User-Agent":"PRIVI-Cinema-Reference/32 (https://privi-cinema-demo.onrender.com)","Accept":mime})
+            with urlopen(req,timeout=6) as response:
                 if urlsplit(response.geturl()).hostname!="upload.wikimedia.org" or response.headers.get_content_type()!=mime:raise ValueError("Invalid media response")
                 data=response.read(4*1024*1024+1)
                 if not data or len(data)>4*1024*1024:raise ValueError("Reference too large")
             result=(data,mime)
-            REFERENCE_CACHE[key]=(time.monotonic()+3600,result)
+            with REFERENCE_LOCK:REFERENCE_CACHE[key]=(time.monotonic()+3600,result)
             return result
         except (OSError,ValueError,TimeoutError):
-            REFERENCE_CACHE[key]=(time.monotonic()+60,None)
+            with REFERENCE_LOCK:REFERENCE_CACHE[key]=(time.monotonic()+60,None)
             return None
 class AccountError(Exception):
     def __init__(self,status,message):
@@ -332,7 +335,7 @@ class Handler(SimpleHTTPRequestHandler):
             if asset:return self.response(200,asset[0],asset[1])
             return self.response_json(503,{"error":"Reference temporarily unavailable."})
         if path=="/api/health":
-            return self.response_json(200,{"status":"ok","version":"long-screenplay-31","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
+            return self.response_json(200,{"status":"ok","version":"realistic-cast-workflow-32","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
         if path in ("/film-studio.html","/classic-studio.html") and not CREATOR:return self.send_error(503,"Creator not yet enabled")
         if path=="/api/session":return self.response_json(200,self.session())
         if path=="/api/catalog":return self.response_json(200,[])
