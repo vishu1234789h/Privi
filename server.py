@@ -27,7 +27,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("X-Content-Type-Options","nosniff")
         self.send_header("Referrer-Policy","no-referrer")
         self.send_header("X-Frame-Options","DENY")
-        self.send_header("Permissions-Policy","camera=(), microphone=(), geolocation=()")
+        self.send_header("Permissions-Policy","camera=(), microphone=(self), geolocation=()" if urlsplit(self.path).path=="/film-studio.html" else "camera=(), microphone=(), geolocation=()")
         super().end_headers()
     def owner(self):
         if len(TOKEN)<24:return False
@@ -52,7 +52,7 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         path=urlsplit(self.path).path
         if path=="/api/health":
-            return self.response_json(200,{"status":"ok","version":"public-demo-2","mode":"illustrated-preview","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL)})
+            return self.response_json(200,{"status":"ok","version":"public-creator-3","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL)})
         if path=="/api/session":return self.response_json(200,self.session())
         if path=="/api/catalog":return self.response_json(200,[])
         if path=="/api/jobs":
@@ -61,7 +61,7 @@ class Handler(SimpleHTTPRequestHandler):
             m=re.search(r'data:image/webp;base64,([A-Za-z0-9+/=]+)',(ROOT/"index.html").read_text())
             if m:return self.response(200,base64.b64decode(m.group(1)),"image/webp")
         if path.startswith("/api/"):return self.response_json(503,{"error":"This feature is not available on the free pilot."})
-        if path not in ("/","/index.html","/privacy.html","/manifest.json","/sw.js","/membership.html"):
+        if path not in ("/","/index.html","/privacy.html","/manifest.json","/sw.js","/membership.html","/film-studio.html"):
             self.send_error(404);return
         super().do_GET()
     def do_POST(self):
