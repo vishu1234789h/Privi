@@ -111,6 +111,9 @@ class Handler(SimpleHTTPRequestHandler):
             uid=u["id"]
             def rpc(name,data=None):
                 return supa("/rest/v1/rpc/"+name,"POST",data or {},jwt)
+            # Claim only the pre-authorized, verified founder account; no client-supplied email or role.
+            if method=="GET" and path=="status" and u.get("email","").strip().lower()==EMAIL:
+                rpc("privi_claim_founder")
             owner=rpc("privi_owner_status") is True
             sales=SALES and bool(UPI) and rpc("privi_sales_status") is True
             if method=="GET" and path=="status":
@@ -160,7 +163,7 @@ class Handler(SimpleHTTPRequestHandler):
         path=urlsplit(self.path).path
         if path.startswith("/api/customer/"):return self.customer(path.removeprefix("/api/customer/"),"GET")
         if path=="/api/health":
-            return self.response_json(200,{"status":"ok","version":"public-creator-5","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
+            return self.response_json(200,{"status":"ok","version":"public-creator-6","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
         if path=="/film-studio.html" and not CREATOR:return self.send_error(503,"Creator not yet enabled")
         if path=="/api/session":return self.response_json(200,self.session())
         if path=="/api/catalog":return self.response_json(200,[])
