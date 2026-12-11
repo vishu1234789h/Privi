@@ -78,10 +78,10 @@ class Handler(SimpleHTTPRequestHandler):
         if self.command!="HEAD":self.wfile.write(data)
     def response_json(self,status,value,cookie=None):
         self.response(status,json.dumps(value).encode(),"application/json",cookie)
-    def customer_body(self):
+    def customer_body(self,max_size=4096):
         try:
             n=int(self.headers.get("Content-Length","0"))
-            if not 0<n<=4096:raise ValueError()
+            if not 0<n<=max_size:raise ValueError()
             body=json.loads(self.rfile.read(n))
             if not isinstance(body,dict):raise ValueError()
             return body
@@ -133,6 +133,26 @@ class Handler(SimpleHTTPRequestHandler):
                 requests=supa("/rest/v1/privi_payment_requests?"+urlencode(request_filter),jwt=jwt) or []
                 queue=supa("/rest/v1/privi_payment_requests?"+urlencode({"select":"id,utr,status,submitted_at","status":"eq.pending","order":"submitted_at.asc","limit":"50"}),jwt=jwt) if owner else []
                 return self.response_json(200,{"email":u.get("email"),"owner":owner,"active":active or owner,"valid_until":member[0]["valid_until"] if member else None,"sales_open":sales,"upi_id":UPI if sales else None,"requests":requests,"queue":queue})
+            if method=="GET" and path=="drafts":
+                return self.response_json(200,{"drafts":supa("/rest/v1/privi_movie_plans?"+urlencode({"select":"id,title,genre,duration_minutes,created_at","customer_id":"eq."+uid,"order":"created_at.desc","limit":"20"}),jwt=jwt) or []})
+            if method=="POST" and path=="save-draft":
+                body=self.customer_body(260000);p=body.get("plan")
+                if not isinstance(p,dict) or p.get("version")!=2 or not isinstance(p.get("story"),str) or not p["story"].strip() or len(p["story"])>35000 or not isinstance(p.get("title"),str) or not 1<=len(p["title"].strip())<=100 or not isinstance(p.get("genre"),str) or not 1<=len(p["genre"])<=40 or type(p.get("length")) is not int or not 1<=p["length"]<=30 or not isinstance(p.get("characters"),list) or not 1<=len(p["characters"])<=20 or not isinstance(p.get("scenes"),list) or not 1<=len(p["scenes"])<=3000:
+                    raise AccountError(400,"Invalid movie plan.")
+                supa("/rest/v1/privi_movie_plans","POST",{"customer_id":uid,"title":p["title"],"genre":p["genre"],"duration_minutes":p["length"],"plan":p},jwt)
+                return self.response_json(200,{"ok":True})
+            if method=="POST" and path in ("open-draft","delete-draft"):
+                body=self.customer_body();fid=body.get("id","")
+                if not isinstance(fid,str) or not re.fullmatch(r"[0-9a-fA-F-]{36}",fid):raise AccountError(400,"Invalid draft.")
+                target="/rest/v1/privi_movie_plans?"+urlencode({"id":"eq."+fid,"customer_id":"eq."+uid})
+                rows=supa(target+"&select=plan",jwt=jwt) or []
+                if not rows:raise AccountError(404,"Draft unavailable.")
+                if path=="delete-draft":
+                    supa(target,"DELETE",jwt=jwt)
+                    return self.response_json(200,{"ok":True})
+                return self.response_json(200,{"plan":rows[0]["plan"]})
+            if method=="GET" and path=="entitlements":
+                return self.response_json(200,{"grants":supa("/rest/v1/privi_plan_grants?"+urlencode({"select":"mode_code,movies_remaining,valid_until","customer_id":"eq."+uid}),jwt=jwt) or [],"sales_open":False,"generation_available":False})
             if method=="GET" and path=="owner-overview":
                 if not owner:raise AccountError(403,"Founder account required.")
                 return self.response_json(200,rpc("privi_owner_overview"))
@@ -202,7 +222,7 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_response(302);self.send_header("Location","/account.html#plans");self.send_header("Cache-Control","no-store");self.end_headers();return
         if path.startswith("/api/customer/"):return self.customer(path.removeprefix("/api/customer/"),"GET")
         if path=="/api/health":
-            return self.response_json(200,{"status":"ok","version":"login-first-9","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
+            return self.response_json(200,{"status":"ok","version":"private-drafts-10","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
         if path in ("/film-studio.html","/classic-studio.html") and not CREATOR:return self.send_error(503,"Creator not yet enabled")
         if path=="/api/session":return self.response_json(200,self.session())
         if path=="/api/catalog":return self.response_json(200,[])
