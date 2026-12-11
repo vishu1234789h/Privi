@@ -1,90 +1,150 @@
-"""Founder-only hosted moving-video inference, with no local GPU dependency.
-A fixed fictional reference and short prompt are sent to the documented fal Ovi API.
-No automatic paid retry. Receipts are bound to the authenticated user.
+"""Founder-only Ovi clip generation on the public Hugging Face ZeroGPU Space.
+No paid inference endpoint, automatic retries or fal.ai fallback.
+Jobs are process-local; a server restart invalidates pending receipts.
 """
-import base64,hashlib,hmac,json,os,re,threading,time
-from urllib.parse import urlsplit
+import hashlib,hmac,json,os,re,threading,time,uuid,logging
+from urllib.parse import urlsplit,quote
 from urllib.request import Request,build_opener,HTTPRedirectHandler
-from urllib.error import HTTPError,URLError
-MODEL="fal-ai/ovi/image-to-video"
-QUEUE="https://queue.fal.run/"
-KEY=os.environ.get("FAL_KEY","")
+from urllib.error import HTTPError
+SPACE="https://alexnasa-ovi-zerogpu.hf.space"
+ENDPOINT="/gradio_api/call/generate_scene"
+KEY=os.environ.get("HF_TOKEN","").strip()
 ENABLED=os.environ.get("PRIVI_CLOUD_CLIP_ENABLED","0")=="1"
 OWNER_KEY=os.environ.get("PRIVI_OWNER_TOKEN","")
 UUID=re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 LOCK=threading.Lock()
-# Deliberate per-process pilot limit; the real spending ceiling is a dedicated
-# prepaid provider account without automatic top-up. Never claim this is durable.
-SUBMITTED=0
+JOBS={}
+ATTEMPTS=[]
+LOG=logging.getLogger("privi.zerogpu")
 class Error(Exception):
     def __init__(self,status,message):super().__init__(message);self.status=status
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):return None
 OPENER=build_opener(NoRedirect())
 def available():
-    return ENABLED and bool(KEY) and len(OWNER_KEY)>=24
-def call(path,method="GET",data=None):
-    req=Request(QUEUE+path,headers={"Authorization":"Key "+KEY,"Content-Type":"application/json","Accept":"application/json"},data=json.dumps(data).encode() if data is not None else None,method=method)
-    try:
-        with OPENER.open(req,timeout=15) as r:
-            raw=r.read(1024*1024+1)
-            if len(raw)>1024*1024:raise Error(502,"Invalid inference response")
-            result=json.loads(raw)
-            if not isinstance(result,dict):raise Error(502,"Invalid inference response")
-            return result
+    return ENABLED and KEY.startswith("hf_") and len(OWNER_KEY)>=24
+def request(url,method="GET",data=None,content_type="application/json",accept="application/json",timeout=30):
+    if not (url.startswith(SPACE+"/") or url=="https://huggingface.co/api/whoami-v2"):
+        raise Error(502,"Invalid inference endpoint")
+    req=Request(url,headers={"Authorization":"Bearer "+KEY,"Content-Type":content_type,"Accept":accept,"User-Agent":"PRIVI-ZeroGPU/1"},data=data,method=method)
+    try:return OPENER.open(req,timeout=timeout)
     except HTTPError as e:
-        if e.code in (401,403):raise Error(503,"Inference account authorization or credits unavailable")
-        if e.code==429:raise Error(429,"Inference provider is busy")
-        raise Error(502,"Inference request was not completed")
-    except (OSError,ValueError):raise Error(503,"Inference provider unavailable; do not automatically resubmit")
+        if e.code in (401,403):raise Error(503,"Hugging Face token or Space access unavailable")
+        if e.code in (402,429):raise Error(429,"Free ZeroGPU quota exhausted or busy. No paid fallback.")
+        raise Error(502,"Hugging Face Space request failed (HTTP %d)"%e.code)
+    except (OSError,ValueError):raise Error(503,"Hugging Face Space unavailable")
+def json_request(url,method="GET",data=None,content_type="application/json"):
+    with request(url,method,data,content_type) as response:
+        raw=response.read(1024*1024+1)
+        if len(raw)>1024*1024:raise Error(502,"Invalid inference response")
+        return json.loads(raw)
+def check_free_account():
+    # Fail closed for accounts eligible for paid ZeroGPU overage.
+    info=json_request("https://huggingface.co/api/whoami-v2")
+    if not isinstance(info,dict) or info.get("type")!="user" or info.get("isPro") is not False:
+        raise Error(403,"A verified free personal Hugging Face account is required")
+    if any(isinstance(org,dict) and (org.get("isEnterprise") or org.get("isTeam") or org.get("plan") in ("team","enterprise")) for org in info.get("orgs",[])):
+        raise Error(403,"Paid organization accounts are not supported by this free trial")
 def sign(uid,jid):
     expiry=str(int(time.time())+7*86400);payload=uid+"."+jid+"."+expiry
-    mac=hmac.new(OWNER_KEY.encode(),("cloud-clip-v1:"+payload).encode(),hashlib.sha256).hexdigest()
+    mac=hmac.new(OWNER_KEY.encode(),("zerogpu-clip-v1:"+payload).encode(),hashlib.sha256).hexdigest()
     return jid+"."+expiry+"."+mac
 def verify(uid,receipt):
     if not isinstance(receipt,str) or len(receipt)>130:raise Error(400,"Invalid movie receipt")
     try:jid,exp,mac=receipt.split(".")
     except ValueError:raise Error(400,"Invalid movie receipt")
     if not UUID.fullmatch(jid) or not exp.isdigit() or int(exp)<=time.time():raise Error(400,"Expired or invalid movie receipt")
-    expected=hmac.new(OWNER_KEY.encode(),("cloud-clip-v1:"+uid+"."+jid+"."+exp).encode(),hashlib.sha256).hexdigest()
+    expected=hmac.new(OWNER_KEY.encode(),("zerogpu-clip-v1:"+uid+"."+jid+"."+exp).encode(),hashlib.sha256).hexdigest()
     if not hmac.compare_digest(expected,mac):raise Error(403,"Movie receipt is not authorized")
     return jid
+def media_url(value):
+    if not isinstance(value,str) or len(value)>4096:raise Error(502,"No valid MP4 was returned")
+    p=urlsplit(value)
+    if p.scheme!="https" or p.netloc!=urlsplit(SPACE).netloc or p.fragment or not p.path.startswith(("/gradio_api/file=","/file=")) or not p.path.lower().endswith(".mp4"):
+        raise Error(502,"Invalid video URL")
+    return value
+def output_url(data):
+    if not isinstance(data,list) or not data or not isinstance(data[0],dict):raise Error(502,"Space returned no video")
+    video=data[0].get("video",data[0])
+    if not isinstance(video,dict):raise Error(502,"Space returned no video")
+    url=video.get("url")
+    if not url and isinstance(video.get("path"),str):
+        url=SPACE+"/gradio_api/file="+quote(video["path"],safe="/")
+    if isinstance(url,str) and url.startswith(("/gradio_api/file=","/file=")):url=SPACE+url
+    return media_url(url)
+def set_job(jid,**values):
+    with LOCK:JOBS[jid].update(values)
+def worker(jid,img,prompt):
+    try:
+        check_free_account()
+        boundary="privi"+uuid.uuid4().hex
+        prefix=("--"+boundary+"\r\nContent-Disposition: form-data; name=\"files\"; filename=\"reference.png\"\r\nContent-Type: image/png\r\n\r\n").encode()
+        upload=prefix+img+("\r\n--"+boundary+"--\r\n").encode()
+        files=json_request(SPACE+"/gradio_api/upload","POST",upload,"multipart/form-data; boundary="+boundary)
+        if not isinstance(files,list) or not files or not isinstance(files[0],str) or not files[0].startswith("/") or len(files[0])>2048:raise Error(502,"Reference upload failed")
+        reference={"path":files[0],"orig_name":"reference.png","mime_type":"image/png","meta":{"_type":"gradio.FileData"}}
+        payload=json.dumps({"data":[prompt,20,reference]}).encode()
+        result=json_request(SPACE+ENDPOINT,"POST",payload)
+        event=result.get("event_id","") if isinstance(result,dict) else ""
+        if not isinstance(event,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",event):raise Error(502,"Space returned no queue receipt")
+        set_job(jid,status="running")
+        deadline=time.monotonic()+900
+        with request(SPACE+ENDPOINT+"/"+event,accept="text/event-stream",timeout=120) as stream:
+            event_type=""
+            parts=[]
+            while time.monotonic()<deadline:
+                line=stream.readline(1024*1024+1)
+                if not line:break
+                if len(line)>1024*1024:raise Error(502,"Invalid inference event")
+                line=line.decode("utf-8").rstrip("\r\n")
+                if line.startswith("event:"):event_type=line[6:].strip()
+                elif line.startswith("data:"):
+                    parts.append(line[5:].lstrip())
+                    if sum(map(len,parts))>1024*1024:raise Error(502,"Invalid inference event")
+                elif not line:
+                    if event_type=="complete":
+                        url=output_url(json.loads("\n".join(parts)))
+                        set_job(jid,status="completed",url=url)
+                        return
+                    if event_type=="error":
+                        detail=" ".join(parts).lower()
+                        if any(word in detail for word in ("quota","gpu time","credit","rate limit")):raise Error(429,"Free ZeroGPU quota unavailable. No paid fallback.")
+                        raise Error(502,"Ovi did not complete generation")
+                    event_type="";parts=[]
+        raise Error(502,"Space queue ended without a completed MP4")
+    except Error as e:
+        LOG.info("ZeroGPU job failed: %s",str(e))
+        set_job(jid,status="failed",error=str(e))
+    except Exception as e:
+        LOG.warning("ZeroGPU job failed: %s",type(e).__name__)
+        set_job(jid,status="failed",error="Hugging Face request failed; no automatic retry")
 def submit(uid,body,root):
-    global SUBMITTED
-    if not available():raise Error(503,"Cloud inference is not enabled")
-    if body.get("accept_cost") is not True:raise Error(400,"Approve the inference charge before generating")
+    if not available():raise Error(503,"Free ZeroGPU inference is not enabled")
+    if body.get("accept_cost") is not True and body.get("accept_free_quota") is not True:raise Error(400,"Approve use of free GPU quota first")
     index=body.get("reference")
     if type(index) is not int or not 1<=index<=8:raise Error(400,"Choose a fictional HD reference")
     action=body.get("action","");dialogue=body.get("dialogue","")
     if not isinstance(action,str) or not 1<=len(action.strip())<=500 or not isinstance(dialogue,str) or not 1<=len(dialogue.strip())<=100:raise Error(400,"Provide a short action and dialogue")
-    # Prevent the user from injecting control tags into the model's speech format.
     if any(x in action+dialogue for x in "<>"):raise Error(400,"Remove angle brackets from the prompt")
-    path=root/("cast-hd-%d.png"%index)
-    img=path.read_bytes()
+    try:img=(root/("cast-hd-%d.png"%index)).read_bytes()
+    except OSError:raise Error(503,"Reference unavailable")
     if not 0<len(img)<=4*1024*1024:raise Error(503,"Reference unavailable")
     prompt="Live-action cinematic shot. One fictional adult actor; natural human motion, blinking, realistic expression and audible dialogue. "+action.strip()+" The actor says, <S>"+dialogue.strip()+"<E>.<AUDCAP>Natural clear human speech, cinematic scene ambience.<ENDAUDCAP>"
+    jid=str(uuid.uuid4());now=time.time()
     with LOCK:
-        if SUBMITTED>=1:raise Error(429,"This server's single-request founder trial has been used")
-        SUBMITTED+=1
-    # No retry even if the response is lost: the provider may have accepted it.
-    result=call(MODEL,"POST",{"prompt":prompt,"image_url":"data:image/png;base64,"+base64.b64encode(img).decode()})
-    jid=result.get("request_id","")
-    if not isinstance(jid,str) or not UUID.fullmatch(jid):raise Error(502,"Provider did not return a valid receipt")
+        ATTEMPTS[:]=[t for t in ATTEMPTS if now-t<86400]
+        if len(ATTEMPTS)>=3:raise Error(429,"Free founder pilot limit reached for this server")
+        if any(j["status"] in ("queued","running") for j in JOBS.values()):raise Error(429,"A clip is already being generated")
+        for old in list(JOBS):
+            if now-JOBS[old]["created"]>86400:del JOBS[old]
+        ATTEMPTS.append(now)
+        JOBS[jid]={"status":"queued","created":now}
+    threading.Thread(target=worker,args=(jid,img,prompt),daemon=True).start()
     return {"receipt":sign(uid,jid),"status":"queued"}
-def media_url(value):
-    if not isinstance(value,str) or len(value)>4096:raise Error(502,"Provider did not return valid video")
-    parsed=urlsplit(value);host=parsed.hostname or ""
-    if parsed.scheme!="https" or parsed.username or parsed.password or parsed.port not in (None,443) or parsed.fragment:raise Error(502,"Invalid video URL")
-    if not (host.endswith(".fal.media") or (host=="storage.googleapis.com" and parsed.path.startswith("/falserverless/"))):raise Error(502,"Invalid video host")
-    return value
 def job(uid,receipt):
-    if not available():raise Error(503,"Cloud inference is not enabled")
-    jid=verify(uid,receipt);prefix="fal-ai/ovi/requests/"+jid
-    status=call(prefix+"/status").get("status")
-    if status=="IN_QUEUE":return {"status":"queued"}
-    if status=="IN_PROGRESS":return {"status":"running"}
-    if status=="COMPLETED":
-        result=call(prefix);video=result.get("video")
-        if not isinstance(video,dict):raise Error(502,"No moving video returned")
-        return {"status":"completed","url":media_url(video.get("url"))}
-    raise Error(502,"Video generation did not complete")
+    jid=verify(uid,receipt)
+    with LOCK:
+        j=JOBS.get(jid)
+        if not j:raise Error(404,"Clip expired or server restarted. Start a new clip.")
+        result={k:v for k,v in j.items() if k!="created"}
+    return result
