@@ -2,7 +2,7 @@
 import os,json,pathlib,time,secrets,hmac,hashlib,re,base64,threading,datetime,socket,logging
 from http.server import ThreadingHTTPServer,SimpleHTTPRequestHandler
 from urllib.parse import urlsplit, urlencode, quote
-from urllib.request import Request, urlopen
+from urllib.request import Request, urlopen, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError, URLError
 from http.cookies import SimpleCookie
 ROOT=pathlib.Path(__file__).resolve().parent/"public"
@@ -16,6 +16,12 @@ CREATOR=os.environ.get("PRIVI_CREATOR_ENABLED","0")=="1"
 SUPABASE=os.environ.get("PRIVI_SUPABASE_URL","").rstrip("/")
 PUBLISHABLE=os.environ.get("PRIVI_SUPABASE_PUBLISHABLE_KEY","")
 NATIVE_VIDEO=os.environ.get("PRIVI_NATIVE_VIDEO_ENABLED","0")=="1"
+FILM_ORIGIN=os.environ.get("PRIVI_FILM_ORIGIN","").rstrip("/")
+FILM_TOKEN=os.environ.get("PRIVI_FILM_INTERNAL_TOKEN","")
+FILM_ENABLED=os.environ.get("PRIVI_FILM_ENABLED","0")=="1"
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):return None
+FILM_OPENER=build_opener(NoRedirect())
 SALES=False # Legacy ₹99 checkout retired; new plan entitlements are not yet implemented.
 STREAMING=os.environ.get("PRIVI_STREAMING_ENABLED","0")=="1"
 UPI=os.environ.get("PRIVI_UPI_ID","")
@@ -171,6 +177,52 @@ class Handler(SimpleHTTPRequestHandler):
         if not token.startswith("Bearer ") or not 20<len(token)<8192 or not re.fullmatch(r"[A-Za-z0-9_.-]+",token[7:]):
             raise AccountError(401,"Sign in first.")
         return token[7:]
+    def native_film(self,path,method,uid,owner):
+        origin=urlsplit(FILM_ORIGIN)
+        if not FILM_ENABLED or not owner or len(FILM_TOKEN)<32 or origin.scheme!="https" or not origin.hostname or origin.username or origin.password or origin.path or origin.query or origin.fragment:
+            if path=="capabilities" and method=="GET":return self.response_json(200,{"available":False})
+            raise AccountError(403,"Native film engine is closed.")
+        uuid=r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+        asset=r"(?:cast/[a-f0-9]{20}-[a-f0-9]{8}-full-body-neutral-[0-9]+\.png|scenes/scene-[0-9]{4}\.png|video/clip-[0-9]{4}\.mp4|movie\.mp4)"
+        if method=="GET":allowed=path=="capabilities" or re.fullmatch("projects/"+uuid+"(?:/assets/"+asset+")?",path)
+        else:allowed=path=="projects" or re.fullmatch("projects/"+uuid+"/(?:cast|approve-cast|scenes|approve-scenes|video|render)",path)
+        if not allowed:raise AccountError(404,"Unknown film operation.")
+        headers={"Authorization":"Bearer "+FILM_TOKEN,"X-Privi-User":uid,"Content-Type":"application/json","Accept-Encoding":"identity"}
+        range_header=self.headers.get("Range")
+        if range_header and method=="GET" and "/assets/" in path:
+            if not re.fullmatch(r"bytes=[0-9]{1,12}-[0-9]{0,12}",range_header):raise AccountError(416,"Invalid media range.")
+            headers["Range"]=range_header
+        data=json.dumps(self.customer_body(260000)).encode() if method=="POST" else None
+        req=Request(FILM_ORIGIN+"/"+path,headers=headers,data=data,method=method)
+        try:response=FILM_OPENER.open(req,timeout=20)
+        except HTTPError as exc:
+            if exc.code not in (400,403,404,409,416,429,503):raise AccountError(502,"Film service rejected request.")
+            response=exc
+        except (URLError,TimeoutError):raise AccountError(503,"Film service unavailable.")
+        with response:
+            kind=response.headers.get_content_type();code=response.code
+            if kind=="application/json":
+                raw=response.read(1024*1024+1)
+                if len(raw)>1024*1024:raise AccountError(502,"Film response too large.")
+                return self.response(code,raw,kind)
+            if method!="GET" or "/assets/" not in path or kind not in ("image/png","video/mp4") or code not in (200,206):raise AccountError(502,"Invalid film media.")
+            try:size=int(response.headers.get("Content-Length",""))
+            except ValueError:raise AccountError(502,"Invalid media length.")
+            if not 0<size<=250*1024*1024:raise AccountError(502,"Media exceeds delivery limit.")
+            cr=response.headers.get("Content-Range","")
+            if code==206 and not re.fullmatch(r"bytes [0-9]+-[0-9]+/[0-9]+",cr):raise AccountError(502,"Invalid media range.")
+            self.send_response(code);self.send_header("Content-Type",kind);self.send_header("Content-Length",str(size));self.send_header("Cache-Control","private, no-store");self.send_header("Accept-Ranges","bytes")
+            if code==206:self.send_header("Content-Range",cr)
+            if path.endswith("/movie.mp4") and urlsplit(self.path).query=="download=1":self.send_header("Content-Disposition",'attachment; filename="privi-movie.mp4"')
+            self.end_headers()
+            try:
+                remaining=size
+                while remaining:
+                    block=response.read(min(65536,remaining))
+                    if not block:break
+                    self.wfile.write(block);remaining-=len(block)
+            except (OSError,TimeoutError):pass
+            finally:self.close_connection=True
     def customer(self,path,method):
         try:
             if method=="POST" and path=="recover":
@@ -251,6 +303,7 @@ class Handler(SimpleHTTPRequestHandler):
                     supa(target,"DELETE",jwt=jwt)
                     return self.response_json(200,{"ok":True})
                 return self.response_json(200,{"plan":rows[0]["plan"]})
+            if path.startswith("native-film/"):return self.native_film(path.removeprefix("native-film/"),method,uid,owner)
             if method=="GET" and path=="native-video-status":
                 return self.response_json(200,{"available":bool(NATIVE_VIDEO and owner and rpc("privi_native_video_status") is True)})
             if method=="POST" and path=="native-video-submit":
@@ -362,7 +415,7 @@ class Handler(SimpleHTTPRequestHandler):
             if asset:return self.response(200,asset[0],asset[1])
             return self.response_json(503,{"error":"Reference temporarily unavailable."})
         if path=="/api/health":
-            return self.response_json(200,{"status":"ok","version":"native-speaking-video-35","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
+            return self.response_json(200,{"status":"ok","version":"realistic-film-engine-36","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
         if path in ("/film-studio.html","/classic-studio.html") and not CREATOR:return self.send_error(503,"Creator not yet enabled")
         if path=="/api/session":return self.response_json(200,self.session())
         if path=="/api/catalog":return self.response_json(200,[])
