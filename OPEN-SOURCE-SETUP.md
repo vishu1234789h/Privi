@@ -33,3 +33,30 @@ Use a saved guided movie plan and your installed Wan model:
     python local-ai/render_film.py privi-movie-plan.json --render --wan /path/to/Wan2.2 --weights /path/to/weights --indic --bgm /path/to/licensed-music.wav --max-shots 12
 
 The 12-shot cap is an example, not a guaranteed one-minute movie. For a longer plan explicitly adjust the compute cap. The renderer uses each scene's saved voice index, renders clips, and mixes an optional soundtrack. It does not guarantee lip-sync, actor identity or exact movie length. The web app still uses device speech previews and illustrated storyboard export; this runner has not been executed against the actual model weights in the hosted environment. No paid services are enabled.
+
+## V32 realistic cast and scene workflow
+
+The public web/Android studio does not perform GPU inference. The realistic workflow is an explicit local-workstation handoff.
+
+1. Choose a visual style in Step 1 and define the cast. Use **Download AI cast plan** in Step 3.
+2. On a trusted workstation with the approved SDXL model installed, generate four image candidates per character:
+
+       python local-ai/generate_cast.py privi-cast-plan.json --model /models/sdxl --out cast-options --count 4
+
+3. Import the corresponding images into each character's realistic candidate selector. Approve one reference per character. Review and download **Download realistic movie package**. Keep this package private: it contains the approved images, story, voice selections and scene plan.
+4. Install Pillow and import the package in a fresh directory:
+
+       python local-ai/import_package.py privi-realistic-package.json --out approved-movie
+
+5. Plan scene keyframes, without inference, before spending compute:
+
+       python local-ai/generate_keyframes.py approved-movie/movie-plan.json --references approved-movie/scene-references.json --out keyframe-plan --max-shots 48
+
+6. On a workstation with a compatible local SDXL/IP-Adapter installation, run the keyframe generator with --model and --adapter pointing to approved model directories (including the compatible image encoder). Review every generated frame. Multi-character scenes or scenes without a suitable reference must be composed and approved manually; the script does not claim consistency for them.
+7. Edit the resulting scene-references.json so that each shot points to an approved cinematic keyframe, rather than a close-up portrait. Then use the existing local Wan renderer:
+
+       python local-ai/render_film.py approved-movie/movie-plan.json --scene-references approved-keyframes/scene-references.json --wan /opt/Wan2.2 --weights /models/Wan2.2-TI2V-5B --render --indic --out movie-output --max-shots 48 --resume
+
+8. Inspect the actual output, dialogue, shot continuity and identity. Professional lip sync is not yet integrated. Never send private images or voice samples to the public Git repository. No live checkout or online GPU endpoint is enabled.
+
+The model adapters require compatible dependencies and model licensing review. Local inference has not been executed by the CI workflow; the automated tests exercise the local package and planning contracts, not generated-image quality.
