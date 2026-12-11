@@ -7,7 +7,7 @@ from urllib.error import HTTPError, URLError
 from http.cookies import SimpleCookie
 ROOT=pathlib.Path(__file__).resolve().parent/"public"
 PUBLIC_ORIGIN=os.environ.get("PRIVI_PUBLIC_ORIGIN","https://privi-cinema-demo.onrender.com").rstrip("/")
-STATIC_PATHS=frozenset(("/brand.svg","/brand.css","/index.html","/privacy.html","/manifest.json","/sw.js","/film-studio.html","/classic-studio.html","/account.html","/neural-voice-worker.js","/cinema3d.js"))
+STATIC_PATHS=frozenset(("/cast-1.jpg","/cast-2.jpg","/cast-3.jpg","/cast-4.jpg","/cast-5.jpg","/cast-6.jpg","/cast-7.jpg","/cast-8.jpg","/brand.svg","/brand.css","/index.html","/privacy.html","/manifest.json","/sw.js","/film-studio.html","/classic-studio.html","/account.html","/neural-voice-worker.js","/cinema3d.js"))
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
 LOG=logging.getLogger("privi")
 TOKEN=os.environ.get("PRIVI_OWNER_TOKEN","")
@@ -335,7 +335,7 @@ class Handler(SimpleHTTPRequestHandler):
             if asset:return self.response(200,asset[0],asset[1])
             return self.response_json(503,{"error":"Reference temporarily unavailable."})
         if path=="/api/health":
-            return self.response_json(200,{"status":"ok","version":"realistic-cast-workflow-32","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
+            return self.response_json(200,{"status":"ok","version":"cast-and-voice-33","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
         if path in ("/film-studio.html","/classic-studio.html") and not CREATOR:return self.send_error(503,"Creator not yet enabled")
         if path=="/api/session":return self.response_json(200,self.session())
         if path=="/api/catalog":return self.response_json(200,[])
