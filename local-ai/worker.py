@@ -20,7 +20,7 @@ SPEAKING_SCRIPT=SCRIPT.with_name("native_speaking_movie.py")
 class LeaseLost(RuntimeError):pass
 
 class Queue:
-    def __init__(self,dsn):self.dsn=dsn
+    def __init__(self,dsn,native=False):self.dsn=dsn;self.native=native
     def call(self,sql,params=(),many=False):
         import psycopg
         with psycopg.connect(self.dsn,autocommit=True,connect_timeout=5,options="-c statement_timeout=10000") as connection:
@@ -28,7 +28,7 @@ class Queue:
                 cursor.execute(sql,params)
                 return cursor.fetchall() if many else cursor.fetchone()[0]
     def claim(self):
-        rows=self.call("select * from privi_private.worker_claim()",many=True)
+        rows=self.call("select * from privi_private.worker_claim_kind(true)" if self.native else "select * from privi_private.worker_claim()",many=True)
         return rows[0] if rows else None
     def heartbeat(self,job,token,progress):
         return self.call("select privi_private.worker_heartbeat(%s,%s,%s)",(job,token,progress))
@@ -170,7 +170,8 @@ def main():
     from botocore.config import Config
     storage=boto3.client("s3",endpoint_url=os.environ.get("PRIVI_WORKER_S3_ENDPOINT") or None,
                          config=Config(connect_timeout=5,read_timeout=60,retries={"max_attempts":3,"mode":"standard"}))
-    queue=Queue(dsn)
+    if args.s2v_weights and bucket!="privi-native-renders":p.error("Native worker must use its private movie bucket")
+    queue=Queue(dsn,native=bool(args.s2v_weights))
     while True:
         row=queue.claim()
         if row:process_job(queue,storage,bucket,row,args)
