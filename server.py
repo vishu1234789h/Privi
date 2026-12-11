@@ -285,7 +285,7 @@ class Handler(SimpleHTTPRequestHandler):
             if asset:return self.response(200,asset[0],asset[1])
             return self.response_json(503,{"error":"Reference temporarily unavailable."})
         if path=="/api/health":
-            return self.response_json(200,{"status":"ok","version":"experimental-neural-16","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
+            return self.response_json(200,{"status":"ok","version":"3d-cinema-prototype-17","mode":"illustrated-creator","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
         if path in ("/film-studio.html","/classic-studio.html") and not CREATOR:return self.send_error(503,"Creator not yet enabled")
         if path=="/api/session":return self.response_json(200,self.session())
         if path=="/api/catalog":return self.response_json(200,[])
@@ -295,7 +295,7 @@ class Handler(SimpleHTTPRequestHandler):
             m=re.search(r'data:image/webp;base64,([A-Za-z0-9+/=]+)',(ROOT/"index.html").read_text())
             if m:return self.response(200,base64.b64decode(m.group(1)),"image/webp")
         if path.startswith("/api/"):return self.response_json(503,{"error":"This feature is not available on the free pilot."})
-        if path not in ("/","/index.html","/privacy.html","/manifest.json","/sw.js","/membership.html","/film-studio.html","/classic-studio.html","/account.html","/neural-voice-worker.js"):
+        if path not in ("/","/index.html","/privacy.html","/manifest.json","/sw.js","/membership.html","/film-studio.html","/classic-studio.html","/account.html","/neural-voice-worker.js","/cinema3d.js"):
             self.send_error(404);return
         super().do_GET()
     def do_POST(self):
