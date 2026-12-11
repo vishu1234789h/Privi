@@ -2,7 +2,7 @@
 import os,json,pathlib,time,secrets,hmac,hashlib,re,base64,threading,datetime,socket,logging
 import cloud_clip
 from http.server import ThreadingHTTPServer,SimpleHTTPRequestHandler
-from urllib.parse import urlsplit, urlencode, quote
+from urllib.parse import urlsplit, urlencode, quote, parse_qs
 from urllib.request import Request, urlopen, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError, URLError
 from http.cookies import SimpleCookie
@@ -312,6 +312,37 @@ class Handler(SimpleHTTPRequestHandler):
                     result=cloud_clip.submit(uid,body,ROOT) if path=="cloud-clip-submit" else cloud_clip.job(uid,body.get("receipt"))
                 except cloud_clip.Error as e:raise AccountError(e.status,str(e))
                 return self.response_json(202 if path=="cloud-clip-submit" else 200,result)
+            if path=="cloud-clip-media" and method=="GET":
+                if not owner:raise AccountError(403,"Verified founder required.")
+                params=parse_qs(urlsplit(self.path).query);receipt=params.get("receipt",[""])[0]
+                try:r=cloud_clip.job(uid,receipt)
+                except cloud_clip.Error as e:raise AccountError(e.status,str(e))
+                if r.get("status")!="completed":raise AccountError(409,"Movie is not ready.")
+                headers={"Accept-Encoding":"identity"};rh=self.headers.get("Range")
+                if rh:
+                    if not re.fullmatch(r"bytes=[0-9]{1,12}-[0-9]{0,12}",rh):raise AccountError(416,"Invalid media range.")
+                    headers["Range"]=rh
+                try:resp=FILM_OPENER.open(Request(r["url"],headers=headers),timeout=20)
+                except (HTTPError,URLError,TimeoutError):raise AccountError(502,"Video delivery unavailable.")
+                with resp:
+                    if resp.code not in (200,206) or resp.headers.get_content_type() not in ("video/mp4","application/octet-stream"):raise AccountError(502,"Provider returned invalid media.")
+                    try:n=int(resp.headers.get("Content-Length",""))
+                    except ValueError:raise AccountError(502,"Invalid video length.")
+                    if not 0<n<=50*1024*1024:raise AccountError(502,"Video exceeds pilot limit.")
+                    cr=resp.headers.get("Content-Range","")
+                    if resp.code==206 and not re.fullmatch(r"bytes [0-9]+-[0-9]+/[0-9]+",cr):raise AccountError(502,"Invalid media range.")
+                    self.send_response(resp.code);self.send_header("Content-Type","video/mp4");self.send_header("Content-Length",str(n));self.send_header("Cache-Control","private, no-store");self.send_header("Accept-Ranges","bytes")
+                    if resp.code==206:self.send_header("Content-Range",cr)
+                    if params.get("download")==["1"]:self.send_header("Content-Disposition",'attachment; filename="privi-ai-clip.mp4"')
+                    self.end_headers()
+                    try:
+                        while n:
+                            block=resp.read(min(n,65536))
+                            if not block:break
+                            self.wfile.write(block);n-=len(block)
+                    except (OSError,TimeoutError):pass
+                    finally:self.close_connection=True
+                return
             if path.startswith("native-film/"):return self.native_film(path.removeprefix("native-film/"),method,uid,owner)
             if method=="GET" and path=="native-video-status":
                 return self.response_json(200,{"available":bool(NATIVE_VIDEO and owner and rpc("privi_native_video_status") is True)})
