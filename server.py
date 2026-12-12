@@ -1,6 +1,7 @@
 """PRIVI free pilot: owner login and public illustrated cinema. No live billing or paid AI."""
 import os,json,pathlib,time,secrets,hmac,hashlib,re,base64,threading,datetime,socket,logging
 import cloud_clip
+import kaggle_personal
 from http.server import ThreadingHTTPServer,SimpleHTTPRequestHandler
 from urllib.parse import urlsplit, urlencode, quote, parse_qs
 from urllib.request import Request, urlopen, build_opener, HTTPRedirectHandler
@@ -419,6 +420,41 @@ class Handler(SimpleHTTPRequestHandler):
                     except (OSError,TimeoutError):pass
                     finally:self.close_connection=True
                 return
+            if path=="personal-gpu-status" and method=="GET":
+                return self.response_json(200,{"available":bool(owner and kaggle_personal.available()),"provider":"kaggle","scope":"personal-test","audio":False})
+            if path in ("personal-gpu-submit","personal-gpu-job","personal-gpu-media"):
+                if not owner:raise AccountError(403,"Verified founder required.")
+                try:
+                    if path=="personal-gpu-submit" and method=="POST":
+                        return self.response_json(202,kaggle_personal.submit(uid,self.customer_body(260000)))
+                    if path=="personal-gpu-job" and method=="POST":
+                        return self.response_json(200,kaggle_personal.status(uid,self.customer_body().get("receipt")))
+                    if path=="personal-gpu-media" and method=="GET":
+                        params=parse_qs(urlsplit(self.path).query)
+                        file=kaggle_personal.media(uid,params.get("receipt",[""])[0])
+                        with file.open("rb") as source:
+                            size=os.fstat(source.fileno()).st_size
+                            rh=self.headers.get("Range");start=0;end=size-1
+                            if rh:
+                                match=re.fullmatch(r"bytes=([0-9]{1,12})-([0-9]{0,12})",rh)
+                                if not match:raise AccountError(416,"Invalid media range.")
+                                start=int(match.group(1));end=min(size-1,int(match.group(2))) if match.group(2) else size-1
+                                if start>end:raise AccountError(416,"Invalid media range.")
+                            n=end-start+1
+                            self.send_response(206 if rh else 200);self.send_header("Content-Type","video/mp4");self.send_header("Content-Length",str(n));self.send_header("Cache-Control","private, no-store");self.send_header("Accept-Ranges","bytes")
+                            if rh:self.send_header("Content-Range",f"bytes {start}-{end}/{size}")
+                            if params.get("download")==["1"]:self.send_header("Content-Disposition",'attachment; filename="privi-personal-test.mp4"')
+                            self.end_headers();source.seek(start)
+                            try:
+                                while n:
+                                    chunk=source.read(min(n,65536))
+                                    if not chunk:break
+                                    self.wfile.write(chunk);n-=len(chunk)
+                            except (OSError,TimeoutError):pass
+                            finally:self.close_connection=True
+                        return
+                    raise AccountError(405,"Unsupported method.")
+                except kaggle_personal.Error as exc:raise AccountError(exc.status,str(exc))
             if path.startswith("native-film/"):return self.native_film(path.removeprefix("native-film/"),method,uid,owner)
             if method=="GET" and path=="native-video-status":
                 return self.response_json(200,{"available":bool(NATIVE_VIDEO and owner and rpc("privi_native_video_status") is True)})

@@ -1,0 +1,24 @@
+import json, os, pathlib, tempfile, unittest
+from unittest.mock import patch
+import kaggle_personal as k
+class TestPersonal(unittest.TestCase):
+    def setUp(self):
+        self.env=patch.dict(os.environ,{"PRIVI_OWNER_TOKEN":"x"*32,"KAGGLE_USERNAME":"testuser"});self.env.start();self.addCleanup(self.env.stop)
+    def test_receipt(self):
+        r=k.receipt("owner","a"*32,15)
+        self.assertEqual(k.identify("owner",r),("a"*32,15))
+        with self.assertRaises(k.Error):k.identify("other",r)
+    def test_plan_and_injection(self):
+        p={"characters":[{"name":"A","clothes":"black jacket"}],"scenes":[{"speaker":"A","text":"walks; '\nimport os"}]}
+        prompts=k.plan_shots(p,15);self.assertEqual(len(prompts),3)
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d);k.package(root,"testuser/privi-test","a"*32,15,prompts)
+            self.assertTrue(json.loads((root/"kernel-metadata.json").read_text())["is_private"])
+            compile((root/"render.py").read_text(),"render.py","exec")
+        p["characters"][0]["referenceAttached"]=True
+        with self.assertRaises(k.Error):k.plan_shots(p,15)
+    def test_unconfigured(self):
+        with patch.dict(os.environ,{"PRIVI_KAGGLE_PERSONAL_ENABLED":"0"}):self.assertFalse(k.available())
+    def test_remote_states(self):
+        with patch.object(k,"call",return_value="has status KernelWorkerStatus.COMPLETE"):self.assertEqual(k.remote_status("a/b"),"output_ready")
+if __name__=="__main__":unittest.main()
