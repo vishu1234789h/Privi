@@ -57,7 +57,18 @@ try{
  await page.waitForFunction(()=>document.querySelector("#videoServiceMessage").textContent.includes("No authorized video engine"));
  assert.equal(await page.locator("#saveVideoDraft").isVisible(),true);
  // Mock ONLY the authenticated API boundary; no GPU output is fabricated.
- await page.route("**/api/customer/personal-gpu-status",r=>r.fulfill({json:{available:true}}));
+ const checks={enabled:true,username_valid:true,token_present:true,owner_signing_ready:true,cli_installed:true,ffprobe_installed:true};
+ let gpuState={available:false,owner:false};
+ await page.route("**/api/customer/personal-gpu-status",r=>r.fulfill({json:gpuState}));
+ await page.locator("#videoServiceRetry").click();
+ await page.waitForFunction(()=>document.querySelector("#videoServiceMessage").textContent.includes("No authorized video engine"));
+ assert.equal(await page.locator("#personalGpuPanel").isVisible(),false);
+ gpuState={available:false,owner:true,checks:{...checks,username_valid:false}};
+ await page.locator("#videoServiceRetry").click();
+ await page.locator("#personalGpuPanel").waitFor();
+ await page.waitForFunction(()=>document.querySelector("#personalGpuReadiness").textContent.includes("KAGGLE_USERNAME"));
+ assert.equal(await page.locator("#personalGpuGenerate").isEnabled(),false);
+ gpuState={available:true,owner:true,checks};
  await page.route("**/api/customer/personal-gpu-submit",async r=>{
    const p=r.request().postDataJSON();assert.equal(p.personal_consent,true);assert.equal(p.seconds,15);
    await r.fulfill({status:202,json:{receipt:"test-receipt",status:"submitting"}});
@@ -65,6 +76,8 @@ try{
  await page.route("**/api/customer/personal-gpu-job",r=>r.fulfill({json:{status:"running",shots_total:3,shots_done:null}}));
  await page.locator("#videoServiceRetry").click();
  await page.locator("#personalGpuPanel").waitFor();
+ await page.waitForFunction(()=>document.querySelector("#personalGpuReadiness").textContent.includes("GPU prerequisites ready"));
+ assert.equal(await page.locator("#personalGpuGenerate").isEnabled(),true);
  await page.locator("#personalGpuConsent").check();
  await page.locator("#personalGpuGenerate").click();
  await page.waitForFunction(()=>document.querySelector("#personalGpuMessage").textContent.includes("running"));
