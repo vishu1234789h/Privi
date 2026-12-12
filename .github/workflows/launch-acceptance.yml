@@ -19,25 +19,27 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: node tests/cinema-smoke.mjs
       - run: python3 -m pip install Pillow
+      - name: Prepare isolated reference-package fixture
+        run: python3 tests/make_launch_fixture.py
       - run: python3 local-ai/import_package.py privi-realistic-test-package.json --out test-imported
-      - run: python3 -m py_compile server.py local-ai/generate_keyframes.py local-ai/import_package.py
+      - run: python3 -m py_compile server.py kaggle_personal.py local-ai/generate_keyframes.py local-ai/import_package.py
       - run: python3 local-ai/generate_keyframes.py test-imported/movie-plan.json --references test-imported/scene-references.json --out test-keyframe-plan --max-shots 48
       - name: Install media inspection utility
         run: |
-          if ! command -v ffprobe >/dev/null 2>&1; then
+          if ! command -v ffprobe >/dev/null 2>&1 || ! command -v ffmpeg >/dev/null 2>&1; then
             sudo apt-get update
             sudo apt-get install -y ffmpeg
           fi
-          ffprobe -version
-      - name: Verify exported media streams
+      - name: Verify current video assembly and validation
         run: |
-          for file in privi-smoke-test.*; do
-            ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$file" | grep -E '.+'
-            ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "$file" | grep -E '.+'
-          done
+          python3 tests/local-assembly.py
+          python3 tests/cloud_clip.py
+          PYTHONPATH=. python3 tests/kaggle_personal.py
       - uses: actions/upload-artifact@v4
         with:
-          name: privi-launch-smoke-recording
-          path: privi-smoke-test.*
+          name: privi-launch-contract-evidence
+          path: |
+            privi-cinematic-home.png
+            test-keyframe-plan/keyframe-plan.json
           if-no-files-found: error
           retention-days: 7

@@ -1,5 +1,7 @@
 import json, os, pathlib, tempfile, unittest
 from unittest.mock import patch
+import sys
+sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]))
 import kaggle_personal as k
 class TestPersonal(unittest.TestCase):
     def setUp(self):

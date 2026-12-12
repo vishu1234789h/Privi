@@ -1,5 +1,9 @@
 **
 !server.py
+!cloud_clip.py
+!kaggle_personal.py
+!tools/
+!tools/kaggle_personal_render.py
 !public/
 !public/**
 !Dockerfile
