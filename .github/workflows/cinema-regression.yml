@@ -7,6 +7,9 @@ on:
       - 'public/film-studio.html'
       - 'public/cinema3d.js'
       - 'tests/cinema-smoke.mjs'
+      - 'tests/kaggle_personal.py'
+      - 'kaggle_personal.py'
+      - 'tools/kaggle_personal_render.py'
       - '.github/workflows/cinema-regression.yml'
 permissions:
   contents: read
