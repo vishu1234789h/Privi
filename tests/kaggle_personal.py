@@ -21,6 +21,15 @@ class TestPersonal(unittest.TestCase):
         with self.assertRaises(k.Error):k.plan_shots(p,15)
     def test_unconfigured(self):
         with patch.dict(os.environ,{"PRIVI_KAGGLE_PERSONAL_ENABLED":"0"}):self.assertFalse(k.available())
+    def test_readiness(self):
+        with patch.dict(os.environ,{"PRIVI_KAGGLE_PERSONAL_ENABLED":"1","KAGGLE_USERNAME":"test-user","KAGGLE_API_TOKEN":"fake-test-token"}),patch.object(k.shutil,"which",return_value="/bin/test"):
+            self.assertTrue(k.available())
+            self.assertTrue(all(k.readiness().values()))
+        with patch.dict(os.environ,{"KAGGLE_USERNAME":"email@example.com"}):
+            self.assertFalse(k.readiness()["username_valid"])
+    def test_short_sample(self):
+        p={"characters":[{"name":"A"}],"scenes":[{"text":"scene "+str(i)} for i in range(4)]}
+        self.assertEqual(len(k.plan_shots(p,15)),3)
     def test_remote_states(self):
         with patch.object(k,"call",return_value="has status KernelWorkerStatus.COMPLETE"):self.assertEqual(k.remote_status("a/b"),"output_ready")
 if __name__=="__main__":unittest.main()

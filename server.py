@@ -421,7 +421,7 @@ class Handler(SimpleHTTPRequestHandler):
                     finally:self.close_connection=True
                 return
             if path=="personal-gpu-status" and method=="GET":
-                return self.response_json(200,{"available":bool(owner and kaggle_personal.available()),"provider":"kaggle","scope":"personal-test","audio":False})
+                return self.response_json(200,{"available":bool(owner and kaggle_personal.available()),"owner":bool(owner),"provider":"kaggle","scope":"personal-test","audio":False,**({"checks":kaggle_personal.readiness()} if owner else {})})
             if path in ("personal-gpu-submit","personal-gpu-job","personal-gpu-media"):
                 if not owner:raise AccountError(403,"Verified founder required.")
                 try:

@@ -8,12 +8,18 @@ JOBS={}
 class Error(Exception):
     def __init__(self,status,message):self.status=status;super().__init__(message)
 def username():return os.environ.get("KAGGLE_USERNAME","").strip().lower()
+def readiness():
+    # Return only non-secret prerequisite booleans to the verified founder.
+    return {
+        "enabled": os.environ.get("PRIVI_KAGGLE_PERSONAL_ENABLED","").strip()=="1",
+        "username_valid": bool(re.fullmatch(r"[a-z0-9_-]{2,40}",username())),
+        "token_present": bool((os.environ.get("KAGGLE_API_TOKEN") or os.environ.get("KAGGLE_KEY") or "").strip()),
+        "owner_signing_ready": len(os.environ.get("PRIVI_OWNER_TOKEN",""))>=24,
+        "cli_installed": bool(shutil.which("kaggle")),
+        "ffprobe_installed": bool(shutil.which("ffprobe")),
+    }
 def available():
-    return (os.environ.get("PRIVI_KAGGLE_PERSONAL_ENABLED")=="1"
-        and bool(re.fullmatch(r"[a-z0-9_]{2,40}",username()))
-        and bool(os.environ.get("KAGGLE_API_TOKEN") or os.environ.get("KAGGLE_KEY"))
-        and len(os.environ.get("PRIVI_OWNER_TOKEN",""))>=24
-        and bool(shutil.which("kaggle")) and bool(shutil.which("ffprobe")))
+    return all(readiness().values())
 def key():return os.environ["PRIVI_OWNER_TOKEN"].encode()
 def receipt(uid,rid,seconds):
     msg=f"{uid}:{rid}:{seconds}".encode()
@@ -50,7 +56,8 @@ def plan_shots(plan,seconds):
     if seconds not in (15,240) or not isinstance(plan,dict):raise Error(400,"Choose 15 seconds or four minutes.")
     scenes=plan.get("scenes");actors=plan.get("characters")
     if not isinstance(scenes,list) or not 1<=len(scenes)<=48 or not isinstance(actors,list) or not 1<=len(actors)<=8:raise Error(400,"Use 1–48 scenes and 1–8 fictional characters.")
-    if len(scenes)>seconds//5:raise Error(400,"Too many scenes for this duration.")
+    # A 15-second diagnostic samples three scenes from the current screenplay.
+    if seconds==240 and len(scenes)>48:raise Error(400,"Too many scenes for this duration.")
     if any(not isinstance(v,dict) for v in scenes+actors):raise Error(400,"Invalid screenplay.")
     if any(v.get("referenceAttached") for v in scenes+actors):raise Error(400,"Personal GPU test accepts text and fictional characters only; remove uploaded references.")
     def clean(v,n):return v.strip()[:n] if isinstance(v,str) else ""
