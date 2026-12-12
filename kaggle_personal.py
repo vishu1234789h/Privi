@@ -21,16 +21,19 @@ def readiness():
 def available():
     return all(readiness().values())
 def key():return os.environ["PRIVI_OWNER_TOKEN"].encode()
-def receipt(uid,rid,seconds):
-    msg=f"{uid}:{rid}:{seconds}".encode()
-    return f"{rid}.{seconds}."+hmac.new(key(),msg,hashlib.sha256).hexdigest()
+def receipt(uid,rid,seconds,mode="silent"):
+    suffix=":dialogue" if mode=="dialogue" else ""
+    msg=f"{uid}:{rid}:{seconds}{suffix}".encode()
+    return f"{rid}.{seconds}."+("d." if mode=="dialogue" else "")+hmac.new(key(),msg,hashlib.sha256).hexdigest()
 def identify(uid,value):
     if not isinstance(value,str):raise Error(400,"Invalid test receipt.")
-    m=re.fullmatch(r"([0-9a-f]{32})\.(15|240)\.([0-9a-f]{64})",value)
+    m=re.fullmatch(r"([0-9a-f]{32})\.(15|240)\.(d\.)?([0-9a-f]{64})",value)
     if not m:raise Error(400,"Invalid test receipt.")
     rid,seconds=m.group(1),int(m.group(2))
-    if not hmac.compare_digest(value,receipt(uid,rid,seconds)):raise Error(403,"Invalid test receipt.")
+    if not hmac.compare_digest(value,receipt(uid,rid,seconds,"dialogue" if m.group(3) else "silent")):raise Error(403,"Invalid test receipt.")
     return rid,seconds
+def receipt_mode(value):
+    return "dialogue" if value.split(".")[2]=="d" else "silent"
 def kernel(uid,rid):
     tag=hmac.new(key(),uid.encode(),hashlib.sha256).hexdigest()[:10]
     return username()+"/pv-"+tag+"-"+rid
@@ -70,12 +73,49 @@ def plan_shots(plan,seconds):
         if not action:raise Error(400,"Every scene must describe an action.")
         result.append(". ".join(["Photorealistic live action cinematic video, natural body motion and facial expression",description,action,clean(s.get("background"),160),clean(s.get("detail"),300),clean(s.get("shot"),120),["wide establishing shot","medium tracking shot","expressive close-up"][i%3]]))
     return result
-def package(folder,ref,rid,seconds,prompts):
+def dialogue_shots(plan,seconds):
+    # Validate the existing screenplay contract before allocating dialogue.
+    plan_shots(plan,seconds)
+    if plan.get("lang") not in ("en-IN","en-US","en-GB"):
+        raise Error(400,"The personal dialogue pilot currently supports English scripts only.")
+    scenes=plan["scenes"];actors=plan["characters"];beats=[]
+    for i,s in enumerate(scenes):
+        line=s.get("voiceLine","")
+        if not isinstance(line,str):raise Error(400,"Invalid dialogue.")
+        line=line.strip()
+        actor=next((a for a in actors if a.get("name")==s.get("speaker")),None)
+        if line and actor is None:raise Error(400,"Assign each spoken line to a fictional character, not Narrator.")
+        if line and not re.fullmatch(r"[\x20-\x7e\u2018\u2019\u201c\u201d\u2013\u2014]+",line):raise Error(400,"Use English dialogue for this pilot.")
+        words=line.split()
+        chunks=[" ".join(words[j:j+9]) for j in range(0,len(words),9)] or [""]
+        for chunk in chunks:
+            if len(chunk)>125:raise Error(400,"Use shorter spoken words.")
+            a=actor or actors[0]
+            desc=", ".join(str(a.get(field,""))[:160] for field in ("age","face","skin","eyes","hair","build","clothes","notes"))
+            prompt=". ".join(["Photorealistic live-action cinematic video, natural motion",desc,str(s.get("text",""))[:800],str(s.get("background",""))[:160],str(s.get("detail",""))[:300],
+                "One visible adult fictional speaker, medium close-up, face and mouth continuously visible, natural facial expression, no cuts or other faces" if chunk else "Natural action, cinematic camera movement, no dialogue"])
+            # Voice assignment is stable by cast position; the pilot does not clone voices.
+            voice=["am_michael","af_heart","am_adam","af_bella"][actors.index(a)%4]
+            beats.append({"prompt":prompt,"line":chunk,"voice":voice})
+    slots=seconds//5
+    if seconds==15:
+        # Test speaking shots first; keep original order among selected shots.
+        beats=[b for b in beats if b["line"]][:slots]
+    if not any(b["line"] for b in beats):raise Error(400,"Add at least one spoken line to the screenplay.")
+    if len(beats)>slots:raise Error(400,"Dialogue exceeds available five-second shots. Shorten or split the movie.")
+    # Preserve every line in the full film. Extra slots are moving reaction/action coverage, not repeated speech.
+    out=[]
+    for i,b in enumerate(beats):
+        out.append(b)
+        for _ in range((i+1)*(slots-len(beats))//len(beats)-i*(slots-len(beats))//len(beats)):
+            out.append({"prompt":b["prompt"]+". Silent reaction or action coverage, mouth closed.","line":"","voice":b["voice"]})
+    return out
+def package(folder,ref,rid,seconds,prompts,mode="silent",shots=None):
     meta={"id":ref,"title":ref.split("/")[1],"code_file":"render.py","language":"python","kernel_type":"script","is_private":True,"enable_gpu":True,"enable_internet":True,"dataset_sources":[],"competition_sources":[],"kernel_sources":[]}
     (folder/"kernel-metadata.json").write_text(json.dumps(meta),encoding="utf-8")
     script=(ROOT/"tools"/"kaggle_personal_render.py").read_text(encoding="utf-8")
     # JSON is represented as a Python string literal; screenplay cannot become executable code.
-    payload=json.dumps({"id":rid,"seconds":seconds,"prompts":prompts},ensure_ascii=True)
+    payload=json.dumps({"id":rid,"seconds":seconds,"prompts":prompts,"mode":mode,"shots":shots or []},ensure_ascii=True)
     (folder/"render.py").write_text("import json\nPLAN=json.loads("+repr(payload)+")\n"+script,encoding="utf-8")
 def submit(uid,body):
     if not available():raise Error(503,"Personal GPU test not configured.")
@@ -84,8 +124,12 @@ def submit(uid,body):
     if type(seconds) is not int:raise Error(400,"Invalid duration.")
     try:rid=uuid.UUID(body.get("request_id","")).hex
     except (ValueError,TypeError,AttributeError):raise Error(400,"Invalid request ID.")
+    mode=body.get("mode","silent")
+    if mode not in ("silent","dialogue"):raise Error(400,"Invalid rendering mode.")
     prompts=plan_shots(body.get("plan"),seconds)
-    ref=kernel(uid,rid);r=receipt(uid,rid,seconds)
+    shots=dialogue_shots(body.get("plan"),seconds) if mode=="dialogue" else None
+    if shots:prompts=[b["prompt"] for b in shots]
+    ref=kernel(uid,rid);r=receipt(uid,rid,seconds,mode)
     with LOCK:
         if rid in JOBS:
             if JOBS[rid]["receipt"]!=r:raise Error(409,"Request ID already used for a different duration.")
@@ -100,7 +144,7 @@ def submit(uid,body):
             except Error as exc:
                 if exc.status!=404:raise
                 with tempfile.TemporaryDirectory(prefix="privi-kernel-") as d:
-                    package(pathlib.Path(d),ref,rid,seconds,prompts)
+                    package(pathlib.Path(d),ref,rid,seconds,prompts,mode,shots)
                     call("push","-p",d,timeout=90)
                 state="queued"
             with LOCK:JOBS[rid]["status"]=state
@@ -110,24 +154,32 @@ def submit(uid,body):
             with LOCK:JOBS[rid].update(status="unknown",message="Test submission could not be confirmed.")
     threading.Thread(target=worker,daemon=True).start()
     return {"receipt":r,"status":"submitting"}
-def probe(path,seconds):
+def probe(path,seconds,mode="silent"):
     if not path.is_file() or not 0<path.stat().st_size<=LIMIT:raise Error(502,"Missing or oversized MP4.")
     try:
         p=subprocess.run(["ffprobe","-v","error","-show_streams","-show_format","-of","json",str(path)],capture_output=True,text=True,check=True,timeout=12)
         obj=json.loads(p.stdout)
         video=next(s for s in obj["streams"] if s["codec_type"]=="video")
         if abs(float(obj["format"]["duration"])-seconds)>0.25 or video["codec_name"]!="h264" or (video["width"],video["height"])!=(288,512):raise ValueError()
+        audio=next((s for s in obj["streams"] if s["codec_type"]=="audio"),None)
+        if mode=="dialogue" and (not audio or audio["codec_name"]!="aac"):raise ValueError()
+        if mode=="silent" and audio:raise ValueError()
     except (OSError,ValueError,KeyError,StopIteration,subprocess.SubprocessError):raise Error(502,"Generated MP4 did not pass duration or video-format validation.")
 def result_path(rid):return pathlib.Path(tempfile.gettempdir())/("privi-personal-"+rid)/"movie.mp4"
-def fetch_output(uid,rid,seconds):
+def fetch_output(uid,rid,seconds,mode="silent"):
     dest=result_path(rid)
     try:
         with tempfile.TemporaryDirectory(prefix="privi-output-") as d:
             call("output",kernel(uid,rid),"-p",d,"--file-pattern",r"^(movie\.mp4|manifest\.json)$",timeout=180)
             root=pathlib.Path(d)
             m=json.loads((root/"manifest.json").read_text())
-            if m!={"id":rid,"seconds":seconds,"shots":seconds//5,"audio":False}:raise Error(502,"Result manifest does not match this test.")
-            probe(root/"movie.mp4",seconds)
+            expected={"id":rid,"seconds":seconds,"shots":seconds//5,"audio":mode=="dialogue"}
+            if mode=="dialogue":
+                spoken=m.get("speaking_shots")
+                if type(spoken) is not int or not 1<=spoken<=seconds//5 or m.get("lip_sync_engine")!="wav2lip":raise Error(502,"Missing speaking-shot manifest.")
+                expected.update(speaking_shots=spoken,lip_sync_engine="wav2lip")
+            if m!=expected:raise Error(502,"Result manifest does not match this test.")
+            probe(root/"movie.mp4",seconds,mode)
             dest.parent.mkdir(mode=0o700,exist_ok=True)
             # Keep only the latest validated local test; older private results remain on Kaggle.
             for old in dest.parent.parent.glob("privi-personal-*/movie.mp4"):
@@ -141,11 +193,12 @@ def fetch_output(uid,rid,seconds):
 def status(uid,value):
     if not available():raise Error(503,"Personal GPU test not configured.")
     rid,seconds=identify(uid,value)
+    mode=receipt_mode(value)
     with LOCK:
         j=JOBS.setdefault(rid,{"status":"unknown","time":time.time(),"receipt":value})
         state=j["status"]
         if state=="submitting" or state=="fetching":return {"status":state,"shots_total":seconds//5,"shots_done":None}
-        if state=="completed" and result_path(rid).is_file():return {"status":"completed","shots_total":seconds//5,"shots_done":seconds//5,"audio":False}
+        if state=="completed" and result_path(rid).is_file():return {"status":"completed","shots_total":seconds//5,"shots_done":seconds//5,"audio":mode=="dialogue"}
     try:state=remote_status(kernel(uid,rid))
     except Error as exc:
         if exc.status!=404:raise
@@ -155,9 +208,9 @@ def status(uid,value):
         if JOBS[rid]["status"]=="fetching":state="fetching"
         elif state=="output_ready":
             JOBS[rid]["status"]="fetching";state="fetching"
-            threading.Thread(target=fetch_output,args=(uid,rid,seconds),daemon=True).start()
+            threading.Thread(target=fetch_output,args=(uid,rid,seconds,mode),daemon=True).start()
         else:JOBS[rid]["status"]=state
-    return {"status":state,"shots_total":seconds//5,"shots_done":None,"audio":False}
+    return {"status":state,"shots_total":seconds//5,"shots_done":None,"audio":mode=="dialogue"}
 def media(uid,value):
     if not available():raise Error(503,"Personal GPU test not configured.")
     rid,seconds=identify(uid,value)

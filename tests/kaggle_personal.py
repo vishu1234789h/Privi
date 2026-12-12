@@ -30,6 +30,18 @@ class TestPersonal(unittest.TestCase):
     def test_short_sample(self):
         p={"characters":[{"name":"A"}],"scenes":[{"text":"scene "+str(i)} for i in range(4)]}
         self.assertEqual(len(k.plan_shots(p,15)),3)
+    def test_dialogue_plan(self):
+        p={"lang":"en-IN","characters":[{"name":"Arjun"},{"name":"Meera"}],"scenes":[{"speaker":"Arjun","text":"looks around","voiceLine":"Did you hear that sound?"},{"speaker":"Meera","text":"turns","voiceLine":"Yes. Let us leave."}]}
+        shots=k.dialogue_shots(p,240)
+        self.assertEqual(len(shots),48)
+        self.assertEqual([b["line"] for b in shots if b["line"]],["Did you hear that sound?","Yes. Let us leave."])
+        self.assertEqual(len(k.dialogue_shots(p,15)),3)
+        r=k.receipt("owner","a"*32,240,"dialogue")
+        self.assertEqual(k.receipt_mode(r),"dialogue")
+        self.assertEqual(k.identify("owner",r),("a"*32,240))
+        with self.assertRaises(k.Error):k.identify("owner",r.replace(".d.","."))
+        p["lang"]="kn-IN"
+        with self.assertRaises(k.Error):k.dialogue_shots(p,240)
     def test_remote_states(self):
         with patch.object(k,"call",return_value="has status KernelWorkerStatus.COMPLETE"):self.assertEqual(k.remote_status("a/b"),"output_ready")
 if __name__=="__main__":unittest.main()
