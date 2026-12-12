@@ -36,16 +36,12 @@ jobs:
             let r=new Recorder();await finish(r);assert.equal(r.calls,1);
             r=new Recorder('inactive');await finish(r);assert.equal(r.calls,0);
             r=new Recorder('recording',true);await assert.rejects(finish(r),/encoder failed/);
-            const cinema=script.slice(script.indexOf('async function playCinema('),script.indexOf('function finishRecording('));
-            const storyboard=script.slice(script.indexOf('async function play(exporting)'),script.indexOf('if(nativeReady)$("download").onclick'));
-            for(const mode of [cinema,storyboard]){
-              const success=mode.indexOf('if(exporting&&!job.stop&&chunks.length)');
-              assert.ok(success>0);
-              assert.ok(!mode.slice(0,success).includes('clearFinishedMovie()'));
-              assert.ok(mode.slice(success).includes('clearFinishedMovie();downloadUrl='));
-              assert.ok(mode.includes('No video recorded'));
-              assert.ok(mode.includes('buttons.forEach(id=>$(id).disabled=false)'));
-            }
+            assert.ok(html.includes('id="legacyFilmOutput" hidden inert'));
+            assert.ok(script.includes('Legacy recording is disabled'));
+            assert.ok(script.includes('$("render").disabled=true'));
+            assert.ok(script.includes('$("exportCinema").disabled=true'));
+            assert.ok(!html.includes('id="kaggleFilmPanel"'));
+            assert.ok(html.includes('id="personalGpuPanel"'));
             console.log('Studio script and export regression checks passed.');
           })().catch(e=>{console.error(e);process.exitCode=1});
           JS

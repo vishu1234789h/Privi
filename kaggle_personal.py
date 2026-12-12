@@ -27,7 +27,7 @@ def identify(uid,value):
     return rid,seconds
 def kernel(uid,rid):
     tag=hmac.new(key(),uid.encode(),hashlib.sha256).hexdigest()[:10]
-    return username()+"/privi-test-"+tag+"-"+rid
+    return username()+"/pv-"+tag+"-"+rid
 def call(*args,timeout=25):
     # Only Kaggle's own CLI receives its credentials. No shell, no raw output in HTTP.
     env={k:v for k,v in os.environ.items() if k in ("PATH","HOME","LANG","LC_ALL","SSL_CERT_FILE","REQUESTS_CA_BUNDLE","KAGGLE_USERNAME","KAGGLE_KEY","KAGGLE_API_TOKEN")}
@@ -81,7 +81,9 @@ def submit(uid,body):
     ref=kernel(uid,rid);r=receipt(uid,rid,seconds)
     with LOCK:
         if rid in JOBS:
-            return {"receipt":r,"status":JOBS[rid]["status"]}
+            if JOBS[rid]["receipt"]!=r:raise Error(409,"Request ID already used for a different duration.")
+            if JOBS[rid]["status"]!="not_found":return {"receipt":r,"status":JOBS[rid]["status"]}
+            del JOBS[rid]
         if any(j["status"] in ("submitting","queued","running","fetching","unknown") for j in JOBS.values()):
             raise Error(409,"A personal GPU test is already active. Refresh its status first.")
         JOBS[rid]={"status":"submitting","receipt":r,"time":time.time()}
@@ -120,6 +122,9 @@ def fetch_output(uid,rid,seconds):
             if m!={"id":rid,"seconds":seconds,"shots":seconds//5,"audio":False}:raise Error(502,"Result manifest does not match this test.")
             probe(root/"movie.mp4",seconds)
             dest.parent.mkdir(mode=0o700,exist_ok=True)
+            # Keep only the latest validated local test; older private results remain on Kaggle.
+            for old in dest.parent.parent.glob("privi-personal-*/movie.mp4"):
+                if old!=dest and re.fullmatch(r"privi-personal-[0-9a-f]{32}",old.parent.name):old.unlink(missing_ok=True)
             shutil.copyfile(root/"movie.mp4",dest.with_suffix(".part"))
             os.chmod(dest.with_suffix(".part"),0o600)
             dest.with_suffix(".part").replace(dest)
@@ -130,11 +135,15 @@ def status(uid,value):
     if not available():raise Error(503,"Personal GPU test not configured.")
     rid,seconds=identify(uid,value)
     with LOCK:
-        j=JOBS.setdefault(rid,{"status":"unknown","time":time.time()})
+        j=JOBS.setdefault(rid,{"status":"unknown","time":time.time(),"receipt":value})
         state=j["status"]
         if state=="submitting" or state=="fetching":return {"status":state,"shots_total":seconds//5,"shots_done":None}
         if state=="completed" and result_path(rid).is_file():return {"status":"completed","shots_total":seconds//5,"shots_done":seconds//5,"audio":False}
-    state=remote_status(kernel(uid,rid))
+    try:state=remote_status(kernel(uid,rid))
+    except Error as exc:
+        if exc.status!=404:raise
+        with LOCK:JOBS[rid]["status"]="not_found"
+        return {"status":"not_found","shots_total":seconds//5,"shots_done":None}
     with LOCK:
         if JOBS[rid]["status"]=="fetching":state="fetching"
         elif state=="output_ready":
@@ -147,5 +156,6 @@ def media(uid,value):
     rid,seconds=identify(uid,value)
     path=result_path(rid)
     if not path.is_file():raise Error(409,"Refresh the test status to retrieve the result.")
-    probe(path,seconds)
+    # The cached file was validated before atomic publication; avoid repeating ffprobe for each range request.
+    if not 0<path.stat().st_size<=LIMIT:raise Error(502,"Invalid cached media size.")
     return path

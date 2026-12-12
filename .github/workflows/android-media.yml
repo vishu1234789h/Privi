@@ -39,10 +39,10 @@ jobs:
       - name: Verify APK signature
         run: |
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose android/app/build/outputs/apk/debug/app-debug.apk
-          cp android/app/build/outputs/apk/debug/app-debug.apk PRIVI-V36-Cinematic-Beta.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk PRIVI-V39-Cinematic-Beta.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: PRIVI-V36-Cinematic-Beta
-          path: PRIVI-V36-Cinematic-Beta.apk
+          name: PRIVI-V39-Cinematic-Beta
+          path: PRIVI-V39-Cinematic-Beta.apk
           if-no-files-found: error
           retention-days: 7

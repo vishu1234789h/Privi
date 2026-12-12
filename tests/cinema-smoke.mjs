@@ -29,7 +29,7 @@ try{
  await page.locator("#analyse").click();
  assert.equal(await page.locator("#names input").count(),2);
  await page.locator("#castNext").click();
- assert.equal(await page.locator("#looks > .panel").count(),3);
+ assert.equal(await page.locator("#looks > .panel").count(),2);
  // All eight portraits are checked-in JPEGs, not runtime third-party requests.
  assert.equal(await page.getByRole("button",{name:/^Choose AI character /}).count(),16);
  assert.equal(await page.getByRole("button",{name:/^Choose HD character /}).count(),16);
@@ -37,9 +37,7 @@ try{
  await page.getByRole("button",{name:"Choose HD character 2",exact:true}).last().click();
  await page.waitForFunction(()=>[...document.querySelectorAll('#looks img[src^="/cast-"]')].filter(i=>!i.hidden).every(i=>i.complete&&i.naturalWidth>0),{},{timeout:20000});
  assert.deepEqual(await page.evaluate(()=>cast.map(c=>c.photoPreset)),["hd1","hd2"]);
- await page.locator("#looks details summary").first().click();
- await page.getByRole("button",{name:"Preview stylized 3D actor",exact:true}).first().click();
- await page.waitForFunction(()=>[...document.querySelectorAll("#looks canvas")].some(c=>!c.hidden),{},{timeout:30000});
+ assert.equal(await page.getByRole("button",{name:"Preview stylized 3D actor",exact:true}).count(),0);
  await page.locator('[data-step="2"] [data-next]').click();
  await page.locator("#language").selectOption("kn-IN");
  assert.equal(await page.locator("#narrator").inputValue(),"8");
@@ -51,44 +49,29 @@ try{
  for(let i=0;i<2;i++){await page.locator("#sceneSelect").selectOption(String(i));await page.locator('#sceneEditor input[type="file"][accept="audio/*"]').setInputFiles({name:"test-tone.wav",mimeType:"audio/wav",buffer:buf});}
  await page.locator("#music").selectOption("none");
  await page.locator('[data-step="4"] [data-next]').click();
- assert.match(await page.locator("#movieReadiness").textContent(),/2 \/ 2 scenes have attached audio/);
- await page.waitForFunction(()=>[...document.querySelectorAll("#reviewCast img")].length===2&&[...document.querySelectorAll("#reviewCast img")].every(i=>i.complete&&i.naturalWidth===1024));
- assert.equal(await page.getByRole("button",{name:"▶ Hear selected voice",exact:true}).count(),2);
- // Inject the same known WAV fixture at the voice adapter boundary; actual model inference is not tested.
- await page.evaluate(bytes=>{window.originalDialogueFor=dialogueFor;dialogueFor=async()=>new Blob([new Uint8Array(bytes)],{type:"audio/wav"});sceneAudio.delete(scenes[0])},Array.from(buf));
- await page.locator("#prepareSpeech").click();
- await page.waitForFunction(()=>document.querySelector("#reviewVoiceStatus").textContent.includes("Dialogue ready for all 2"));
- await page.evaluate(()=>{dialogueFor=window.originalDialogueFor;delete window.originalDialogueFor});
- const bundledDownload=page.waitForEvent("download");await page.locator("#realisticPackage").click();const bundled=await bundledDownload;await bundled.saveAs("privi-bundled-test-package.json");
- const bundledPackage=JSON.parse(await readFile("privi-bundled-test-package.json","utf8"));
- assert.equal(bundledPackage.references.length,2);
- assert.ok(bundledPackage.references.every(r=>r.image.startsWith("data:image/png;base64,")));
- console.log("PASS: bundled cast portraits, review voice controls and prepared dialogue export (test-tone voice adapter).");
- await page.locator("#previewMode").selectOption("short");
- await page.locator("#quality").selectOption("480");
- assert.equal(await page.locator("#animationOptions").getAttribute("open"),null);
- await page.locator("#animationOptions summary").click();
- await page.locator("#previewCinema").click();
- await page.waitForFunction(()=>document.querySelector("#cinemaStatus").textContent.includes("preview completed"),{},{timeout:45000});
- // Use a short test-only duration to exercise the real encoder, not an entire minute.
- await page.evaluate(()=>{let s=document.querySelector("#length");s.add(new Option("Test only","0.1"));s.value="0.1"});
- await page.locator("#exportCinema").click();
- await page.waitForFunction(()=>!document.querySelector("#download").hidden,{},{timeout:45000});
- assert.equal(await page.locator("#finishedMovie").isVisible(),true);
- const size=await page.evaluate(async()=>{let r=await fetch(document.querySelector("#download").href);return (await r.blob()).size});
- assert.ok(size>1000,"Expected a nonempty encoded video");
- await page.waitForFunction(()=>document.querySelector("#finishedMovie").readyState>=1,{},{timeout:15000});
- const download=page.waitForEvent("download");await page.locator("#download").click();const video=await download;await video.saveAs("privi-smoke-test."+ (video.suggestedFilename().endsWith(".mp4")?"mp4":"webm"));
- // Record the actual photo mode as a second artifact; no model inference is claimed.
- await page.locator("#render").click();
- await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Storyboard exported"),{},{timeout:45000});
- const photoDownload=page.waitForEvent("download");await page.locator("#download").click();const photo=await photoDownload;await photo.saveAs("privi-smoke-test-photo."+(photo.suggestedFilename().endsWith(".mp4")?"mp4":"webm"));
- console.log("PASS: large photo storyboard exported with approved reference portraits.");
- // The previous recording must survive a later preview.
- const recorded=await page.locator("#download").getAttribute("href");
- await page.locator("#previewCinema").click();
- await page.waitForFunction(()=>document.querySelector("#cinemaStatus").textContent.includes("preview completed"),{},{timeout:45000});
- assert.equal(await page.locator("#download").getAttribute("href"),recorded);
+ assert.equal(await page.locator("#legacyFilmOutput").isVisible(),false);
+ assert.equal(await page.locator("#render").isEnabled(),false);
+ assert.equal(await page.locator("#previewCinema").isEnabled(),false);
+ assert.equal(await page.locator("#kaggleFilmPanel").count(),0);
+ assert.equal(await page.locator("#personalGpuPanel").isVisible(),false);
+ await page.waitForFunction(()=>document.querySelector("#videoServiceMessage").textContent.includes("No authorized video engine"));
+ assert.equal(await page.locator("#saveVideoDraft").isVisible(),true);
+ // Mock ONLY the authenticated API boundary; no GPU output is fabricated.
+ await page.route("**/api/customer/personal-gpu-status",r=>r.fulfill({json:{available:true}}));
+ await page.route("**/api/customer/personal-gpu-submit",async r=>{
+   const p=r.request().postDataJSON();assert.equal(p.personal_consent,true);assert.equal(p.seconds,15);
+   await r.fulfill({status:202,json:{receipt:"test-receipt",status:"submitting"}});
+ });
+ await page.route("**/api/customer/personal-gpu-job",r=>r.fulfill({json:{status:"running",shots_total:3,shots_done:null}}));
+ await page.locator("#videoServiceRetry").click();
+ await page.locator("#personalGpuPanel").waitFor();
+ await page.locator("#personalGpuConsent").check();
+ await page.locator("#personalGpuGenerate").click();
+ await page.waitForFunction(()=>document.querySelector("#personalGpuMessage").textContent.includes("running"));
+ assert.equal(await page.locator("#personalGpuVideo").isVisible(),false);
+ assert.match(await page.locator("#personalGpuMessage").textContent(),/live shot count unavailable/);
+ await page.evaluate(()=>localStorage.removeItem("privi-personal-gpu"));
+ console.log("PASS: in-app owner GPU submission and provider status at mocked API boundary; no real inference.");
  // Invalid saved data must not overwrite the currently open project.
  await page.evaluate(()=>{const p=getPlan();p.characters[0]=null;try{restoreMovie(p);throw Error("unexpected success")}catch(e){if(!e.message.includes("invalid characters"))throw e}if(document.querySelector("#title").value!=="Integration test")throw Error("project overwritten")});
  // Restore valid plan and reconcile invalid speaker names.
@@ -102,33 +85,10 @@ try{
    if(parsed.length!==20||dialogue.length!==15)throw Error("Screenplay beats lost: "+parsed.length);
    if(dialogue.some(s=>!["Arjun","Meera"].includes(s.speaker)))throw Error("Incorrect speaker extraction");
    if(parsed.some(s=>s.background!=="Old railway station"))throw Error("Incorrect scene headings");
-   if(cinemaLimitError(parsed.length,60)||cinemaLimitError(48,300)||!cinemaLimitError(49,60)||!cinemaLimitError(20,600))throw Error("Incorrect cinema limits");
-   scenes=parsed;cast=[makeCast("Arjun"),makeCast("Meera")];$("story").value=script;$("length").value="1";
-   for(const s of scenes)sceneAudio.set(s,new File([new Uint8Array(bytes)],"test-tone.wav",{type:"audio/wav"}));
-   $("music").value="none";$("quality").value="480";$("previewMode").value="short";go(5);
-   return {count:scenes.length,dialogue:dialogue.length,info:$("cinemaPlanInfo").textContent};
+   return {count:parsed.length,dialogue:dialogue.length};
  },{script:longScript,bytes:Array.from(buf)});
  assert.equal(planCheck.count,20);assert.equal(planCheck.dialogue,15);
- assert.match(planCheck.info,/20 story beats/);
- await page.locator("#animationOptions summary").click();
- await page.locator("#previewCinema").click();
- await page.waitForFunction(()=>document.querySelector("#cinemaStatus").textContent.includes("preview completed"),{},{timeout:110000});
- assert.match(await page.locator("#cinemaPlanInfo").textContent(),/20 story beats.*All dialogue retained/);
- console.log("PASS: full 20-beat 3D playback with synthetic speech audio, markdown headings and dialogue.");
- // Realistic references: actual locally decoded candidate files, not AI inference.
- await page.evaluate(()=>go(2));
- const png=await page.evaluate(()=>{const canvas=document.createElement("canvas");canvas.width=32;canvas.height=32;const ctx=canvas.getContext("2d");ctx.fillStyle="#b87346";ctx.fillRect(0,0,32,32);return canvas.toDataURL("image/png").split(",")[1]});
- const pickers=page.locator('#looks input[type=file][multiple]');
- assert.equal(await pickers.count(),2);
- for(let i=0;i<2;i++){await pickers.nth(i).setInputFiles({name:"test-reference.png",mimeType:"image/png",buffer:Buffer.from(png,"base64")});await page.getByRole("button",{name:"Approve candidate 1",exact:true}).nth(i).click()}
- await page.evaluate(()=>go(5));
- const pkgDownload=page.waitForEvent("download");await page.locator("#realisticPackage").click();const pkg=await pkgDownload;await pkg.saveAs("privi-realistic-test-package.json");
- const packageData=JSON.parse(await readFile("privi-realistic-test-package.json","utf8"));
- assert.equal(packageData.format,"privi-realistic-package-v1");assert.equal(packageData.references.length,2);
- assert.ok(packageData.references.every(x=>x.image.startsWith("data:image/png;base64,")));
- assert.equal(packageData.plan.scenes.length,20);
- assert.ok(!JSON.stringify(packageData.plan).includes("blob:"));
- console.log("PASS: realistic reference approval and downloadable local package (synthetic fixture images).");
+ console.log("PASS: 20 screenplay beats, named speakers and locations.");
  // Public beta entry point must not require account registration.
  await page.goto("http://127.0.0.1:"+server.address().port+"/account.html");
  assert.equal(await page.getByRole("link",{name:"Try free movie studio"}).getAttribute("href"),"/film-studio.html");
@@ -140,5 +100,5 @@ try{
  await page.screenshot({path:"privi-cinematic-home.png",fullPage:true});
 
  assert.deepEqual(errors,[],"Unexpected page JavaScript errors");
- console.log("PASS: screenplay, cast, WebGL actor, language, scene upload, real-time 3D preview, video recording, metadata playback and download. Test-tone audio only.");
+ console.log("PASS: screenplay, cast, language, legacy output disabled and mocked personal GPU job status.");
 }finally{await browser.close();await new Promise(r=>server.close(r))}

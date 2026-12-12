@@ -22,19 +22,12 @@ jobs:
       - run: npm install --no-save --package-lock=false playwright@1.51.1 three@0.180.0
       - run: npx playwright install --with-deps chromium
       - run: node tests/cinema-smoke.mjs
-      - name: Inspect recorded video and audio
+      - name: Personal GPU provider contract tests
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y ffmpeg
-          VIDEO=$(find . -maxdepth 1 -name 'privi-smoke-test.*' -type f | head -1)
-          test -n "$VIDEO"
-          ffprobe -v error -show_entries stream=codec_type,codec_name -of json "$VIDEO" > streams.json
-          python -c 'import json; s=json.load(open("streams.json")); assert {"video","audio"}.issubset({x["codec_type"] for x in s["streams"]}); print(s)'
-          ffmpeg -v error -i "$VIDEO" -f null -
+          python3 -m py_compile server.py kaggle_personal.py tools/kaggle_personal_render.py
+          PYTHONPATH=. python3 tests/kaggle_personal.py
       - uses: actions/upload-artifact@v4
         with:
-          name: PRIVI-cinema-regression-video
-          path: |
-            privi-smoke-test.*
-            streams.json
+          name: PRIVI-cinematic-home-regression
+          path: privi-cinematic-home.png
           retention-days: 7

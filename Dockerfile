@@ -2,7 +2,8 @@ FROM python:3.12-slim
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PORT=10000
 WORKDIR /app
 RUN groupadd --system privi && useradd --system --gid privi --no-create-home privi
-COPY --chown=privi:privi server.py cloud_clip.py /app/
+COPY --chown=privi:privi server.py cloud_clip.py kaggle_personal.py /app/
+COPY --chown=privi:privi tools/kaggle_personal_render.py /app/tools/kaggle_personal_render.py
 COPY --chown=privi:privi public/ /app/public/
 USER privi
 EXPOSE 10000
