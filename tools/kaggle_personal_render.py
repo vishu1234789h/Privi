@@ -77,9 +77,12 @@ if dialogue:
         print(f"Completed dialogue/assembly {len(final)}/{len(paths)} shots",flush=True)
     if not speaking:raise RuntimeError("No spoken dialogue rendered.")
     paths=final
-listing=work/"concat.txt";listing.write_text("".join(f"file '{p}'\n" for p in paths))
+listing=work/"concat.txt";listing.write_text("".join(f"file '{p}'\nduration 5\n" for p in paths))
 output=root/"movie.mp4"
-cmd("ffmpeg","-v","error","-y","-f","concat","-safe","0","-i",str(listing),"-c","copy","-movflags","+faststart",str(output))
+if dialogue:
+    cmd("ffmpeg","-v","error","-y","-f","concat","-safe","0","-i",str(listing),"-map","0:v:0","-map","0:a:0","-c:v","copy","-af","aresample=async=1:first_pts=0,apad","-c:a","aac","-t",str(PLAN["seconds"]),"-movflags","+faststart",str(output))
+else:
+    cmd("ffmpeg","-v","error","-y","-f","concat","-safe","0","-i",str(listing),"-c","copy","-movflags","+faststart",str(output))
 if abs(duration(output)-PLAN["seconds"])>0.25:raise RuntimeError("Incomplete film.")
 manifest={"id":PLAN["id"],"seconds":PLAN["seconds"],"shots":len(paths),"audio":dialogue}
 if dialogue:manifest.update(speaking_shots=speaking,lip_sync_engine="wav2lip")

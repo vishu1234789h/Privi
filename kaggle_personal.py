@@ -34,9 +34,9 @@ def identify(uid,value):
     return rid,seconds
 def receipt_mode(value):
     return "dialogue" if value.split(".")[2]=="d" else "silent"
-def kernel(uid,rid):
+def kernel(uid,rid,mode="silent"):
     tag=hmac.new(key(),uid.encode(),hashlib.sha256).hexdigest()[:10]
-    return username()+"/pv-"+tag+"-"+rid
+    return username()+"/pv-"+tag+"-"+rid+("-d" if mode=="dialogue" else "")
 def call(*args,timeout=25):
     # Only Kaggle's own CLI receives its credentials. No shell, no raw output in HTTP.
     env={k:v for k,v in os.environ.items() if k in ("PATH","HOME","LANG","LC_ALL","SSL_CERT_FILE","REQUESTS_CA_BUNDLE","KAGGLE_USERNAME","KAGGLE_KEY","KAGGLE_API_TOKEN")}
@@ -129,7 +129,7 @@ def submit(uid,body):
     prompts=plan_shots(body.get("plan"),seconds)
     shots=dialogue_shots(body.get("plan"),seconds) if mode=="dialogue" else None
     if shots:prompts=[b["prompt"] for b in shots]
-    ref=kernel(uid,rid);r=receipt(uid,rid,seconds,mode)
+    ref=kernel(uid,rid,mode);r=receipt(uid,rid,seconds,mode)
     with LOCK:
         if rid in JOBS:
             if JOBS[rid]["receipt"]!=r:raise Error(409,"Request ID already used for a different duration.")
@@ -165,12 +165,12 @@ def probe(path,seconds,mode="silent"):
         if mode=="dialogue" and (not audio or audio["codec_name"]!="aac"):raise ValueError()
         if mode=="silent" and audio:raise ValueError()
     except (OSError,ValueError,KeyError,StopIteration,subprocess.SubprocessError):raise Error(502,"Generated MP4 did not pass duration or video-format validation.")
-def result_path(rid):return pathlib.Path(tempfile.gettempdir())/("privi-personal-"+rid)/"movie.mp4"
+def result_path(rid,mode="silent"):return pathlib.Path(tempfile.gettempdir())/("privi-personal-"+rid+("-d" if mode=="dialogue" else ""))/"movie.mp4"
 def fetch_output(uid,rid,seconds,mode="silent"):
-    dest=result_path(rid)
+    dest=result_path(rid,mode)
     try:
         with tempfile.TemporaryDirectory(prefix="privi-output-") as d:
-            call("output",kernel(uid,rid),"-p",d,"--file-pattern",r"^(movie\.mp4|manifest\.json)$",timeout=180)
+            call("output",kernel(uid,rid,mode),"-p",d,"--file-pattern",r"^(movie\.mp4|manifest\.json)$",timeout=180)
             root=pathlib.Path(d)
             m=json.loads((root/"manifest.json").read_text())
             expected={"id":rid,"seconds":seconds,"shots":seconds//5,"audio":mode=="dialogue"}
@@ -183,7 +183,7 @@ def fetch_output(uid,rid,seconds,mode="silent"):
             dest.parent.mkdir(mode=0o700,exist_ok=True)
             # Keep only the latest validated local test; older private results remain on Kaggle.
             for old in dest.parent.parent.glob("privi-personal-*/movie.mp4"):
-                if old!=dest and re.fullmatch(r"privi-personal-[0-9a-f]{32}",old.parent.name):old.unlink(missing_ok=True)
+                if old!=dest and re.fullmatch(r"privi-personal-[0-9a-f]{32}(?:-d)?",old.parent.name):old.unlink(missing_ok=True)
             shutil.copyfile(root/"movie.mp4",dest.with_suffix(".part"))
             os.chmod(dest.with_suffix(".part"),0o600)
             dest.with_suffix(".part").replace(dest)
@@ -196,10 +196,11 @@ def status(uid,value):
     mode=receipt_mode(value)
     with LOCK:
         j=JOBS.setdefault(rid,{"status":"unknown","time":time.time(),"receipt":value})
+        if j["receipt"]!=value:raise Error(409,"Receipt does not match the active GPU job.")
         state=j["status"]
         if state=="submitting" or state=="fetching":return {"status":state,"shots_total":seconds//5,"shots_done":None}
-        if state=="completed" and result_path(rid).is_file():return {"status":"completed","shots_total":seconds//5,"shots_done":seconds//5,"audio":mode=="dialogue"}
-    try:state=remote_status(kernel(uid,rid))
+        if state=="completed" and result_path(rid,mode).is_file():return {"status":"completed","shots_total":seconds//5,"shots_done":seconds//5,"audio":mode=="dialogue"}
+    try:state=remote_status(kernel(uid,rid,mode))
     except Error as exc:
         if exc.status!=404:raise
         with LOCK:JOBS[rid]["status"]="not_found"
@@ -214,7 +215,7 @@ def status(uid,value):
 def media(uid,value):
     if not available():raise Error(503,"Personal GPU test not configured.")
     rid,seconds=identify(uid,value)
-    path=result_path(rid)
+    path=result_path(rid,receipt_mode(value))
     if not path.is_file():raise Error(409,"Refresh the test status to retrieve the result.")
     # The cached file was validated before atomic publication; avoid repeating ffprobe for each range request.
     if not 0<path.stat().st_size<=LIMIT:raise Error(502,"Invalid cached media size.")
