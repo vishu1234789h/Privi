@@ -1,5 +1,5 @@
 """Founder-only, personal/noncommercial GPU test provider. No paid fallback."""
-import base64, hashlib, hmac, json, os, pathlib, re, shutil, subprocess, tempfile, threading, time, uuid
+import sys, base64, hashlib, hmac, json, os, pathlib, re, shutil, subprocess, tempfile, threading, time, uuid
 ROOT=pathlib.Path(__file__).resolve().parent
 MODEL="Wan-AI/Wan2.1-VACE-1.3B-diffusers"
 LIMIT=50*1024*1024
@@ -7,13 +7,74 @@ LOCK=threading.RLock()
 JOBS={}
 class Error(Exception):
     def __init__(self,status,message):self.status=status;super().__init__(message)
-def username():return os.environ.get("KAGGLE_USERNAME","").strip().lower()
+HANDLE=re.compile(r"[a-z0-9_-]{2,40}")
+HANDLE_LOCK=threading.Lock()
+_authenticated_name=""
+_last_lookup=0.0
+_lookup_state="not_checked"
+
+def credentials():
+    """Build a restricted subprocess environment without passing Render, Supabase or owner secrets."""
+    env={k:v for k,v in os.environ.items() if k in ("PATH","HOME","LANG","LC_ALL","SSL_CERT_FILE","REQUESTS_CA_BUNDLE")}
+    token=os.getenv("KAGGLE_API_TOKEN","").strip().strip('"').strip("'")
+    user=os.getenv("KAGGLE_USERNAME","").strip().lower()
+    key=os.getenv("KAGGLE_KEY","").strip()
+    if token.startswith("KAGGLE_API_TOKEN="):
+        token=token.split("=",1)[1].strip().strip('"').strip("'")
+    if token.startswith("{"):
+        try:
+            entry=json.loads(token)
+            if isinstance(entry,dict):
+                if isinstance(entry.get("username"),str):user=entry["username"].lower().strip()
+                if isinstance(entry.get("key"),str):key=entry["key"].strip()
+                token=entry["token"].strip() if isinstance(entry.get("token"),str) else ""
+        except ValueError:pass
+    if re.fullmatch(r"[0-9a-fA-F]{32}",token):
+        key,token=token,""
+    if not token and key.startswith("KGAT_"):
+        token,key=key,""
+    if token:
+        # A token carries its own identity. A display name or email can conflict with the CLI.
+        env["KAGGLE_API_TOKEN"]=token
+    elif key:
+        env["KAGGLE_KEY"]=key
+        if HANDLE.fullmatch(user):env["KAGGLE_USERNAME"]=user
+    return env
+
+def username():
+    return _authenticated_name or credentials().get("KAGGLE_USERNAME") or os.getenv("KAGGLE_USERNAME","").strip().lower()
+
+def resolve_account():
+    """Use Kaggle's own authenticated account. Never echo or store raw CLI output."""
+    global _authenticated_name,_last_lookup,_lookup_state
+    env=credentials()
+    if not env.get("KAGGLE_API_TOKEN"):
+        _lookup_state="legacy"
+        return
+    with HANDLE_LOCK:
+        if _authenticated_name or (_last_lookup and time.monotonic()-_last_lookup<90):return
+        _last_lookup=time.monotonic()
+        _lookup_state="pending"
+        check=("from kaggle import api\n"
+               "if not getattr(api,'_authenticated',False): api.authenticate()\n"
+               "if api.get_config_value('username'):print('PRIVI_ACCOUNT='+api.get_config_value('username'))")
+        try:
+            result=subprocess.run([sys.executable,"-c",check],env=env,capture_output=True,text=True,timeout=18)
+            found=re.search(r"^PRIVI_ACCOUNT=([a-z0-9_-]{2,40})$",result.stdout,re.I|re.M)
+            if not result.returncode and found:
+                _authenticated_name=found[1].lower()
+                _lookup_state="verified"
+            else:
+                _lookup_state="token_rejected" if env["KAGGLE_API_TOKEN"].startswith("KGAT_") else "token_format"
+        except (OSError,subprocess.TimeoutExpired):
+            _lookup_state="unavailable"
+
 def readiness():
     # Return only non-secret prerequisite booleans to the verified founder.
     return {
         "enabled": os.environ.get("PRIVI_KAGGLE_PERSONAL_ENABLED","").strip()=="1",
-        "username_valid": bool(re.fullmatch(r"[a-z0-9_-]{2,40}",username())),
-        "token_present": bool((os.environ.get("KAGGLE_API_TOKEN") or os.environ.get("KAGGLE_KEY") or "").strip()),
+        "username_valid": bool(HANDLE.fullmatch(username())) and _lookup_state not in ("token_rejected","token_format"),
+        "token_present": bool(credentials().get("KAGGLE_API_TOKEN") or credentials().get("KAGGLE_KEY")),
         "owner_signing_ready": len(os.environ.get("PRIVI_OWNER_TOKEN",""))>=24,
         "cli_installed": bool(shutil.which("kaggle")),
         "ffprobe_installed": bool(shutil.which("ffprobe")),
@@ -40,7 +101,7 @@ def kernel(uid,rid,mode="silent"):
     return username()+"/pv-"+tag+"-"+rid+("-d" if mode=="dialogue" else "")
 def call(*args,timeout=25):
     # Only Kaggle's own CLI receives its credentials. No shell, no raw output in HTTP.
-    env={k:v for k,v in os.environ.items() if k in ("PATH","HOME","LANG","LC_ALL","SSL_CERT_FILE","REQUESTS_CA_BUNDLE","KAGGLE_USERNAME","KAGGLE_KEY","KAGGLE_API_TOKEN")}
+    env=credentials()
     try:
         p=subprocess.run(["kaggle", "kernels",*args],env=env,capture_output=True,text=True,timeout=timeout)
     except (OSError,subprocess.TimeoutExpired):raise Error(503,"Kaggle request unavailable or timed out. Check status before retrying.")
@@ -67,6 +128,9 @@ def account_check():
     call("list","--mine","--page-size","1",timeout=18)
 
 def startup_check():
+    if readiness()["enabled"] and readiness()["cli_installed"]:
+        resolve_account()
+        print("PRIVI GPU account lookup "+_lookup_state,flush=True)
     missing=[k for k,v in readiness().items() if not v]
     if missing:
         print("PRIVI GPU missing settings "+" ".join(missing),flush=True)
@@ -76,6 +140,11 @@ def startup_check():
         print("PRIVI GPU account list successful, inference untested",flush=True)
     except Error as e:
         print("PRIVI GPU account list unavailable status="+str(e.status),flush=True)
+
+def owner_diagnostics():
+    if readiness()["enabled"] and readiness()["cli_installed"] and _lookup_state not in ("verified","legacy","pending"):
+        resolve_account()
+    return {"checks":readiness(),"account_state":_lookup_state}
 
 def remote_status(ref):
     result=call("status",ref)

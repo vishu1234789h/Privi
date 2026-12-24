@@ -202,6 +202,9 @@ async function checkPersonalGpu(){
   $("personalGpuPanel").hidden=false;
   personalGpuReady=r.available===true;
   const labels={enabled:"Enable personal GPU testing in Render",username_valid:"Check KAGGLE_USERNAME",token_present:"Set KAGGLE_API_TOKEN",owner_signing_ready:"Check owner signing",cli_installed:"Install Kaggle CLI",ffprobe_installed:"Install FFprobe",ffmpeg_installed:"Install FFmpeg"};
+  if(r.account_state==="token_rejected")labels.username_valid="Kaggle could not verify the saved API token. Check KAGGLE_API_TOKEN in Render";
+  if(r.account_state==="token_format")labels.username_valid="Use the raw Kaggle API token in KAGGLE_API_TOKEN";
+  if(r.account_state==="pending")labels.username_valid="Kaggle account check in progress. Refresh shortly";
   const missing=Object.keys(labels).filter(k=>r.checks?.[k]===false).map(k=>labels[k]);
   $("personalGpuReadiness").textContent=personalGpuReady?"GPU prerequisites ready. Kaggle checks free capacity when you submit.":missing.join(". ")||"Setup could not be verified.";
   if(r.active?.receipt&&!personalGpuSaved()?.receipt)personalGpuSave(r.active);

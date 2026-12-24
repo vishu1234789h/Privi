@@ -42,6 +42,26 @@ class TestPersonal(unittest.TestCase):
         with self.assertRaises(k.Error):k.identify("owner",r.replace(".d.","."))
         p["lang"]="kn-IN"
         with self.assertRaises(k.Error):k.dialogue_shots(p,240)
+    def test_discover_handle(self):
+        import subprocess
+        result=subprocess.CompletedProcess([],0,"PRIVI_ACCOUNT=demo123\n","")
+        with patch.dict(os.environ,{"KAGGLE_API_TOKEN":"KGAT_test","KAGGLE_USERNAME":"invalid@example.com"}),patch.object(k,"_authenticated_name",""),patch.object(k,"_last_lookup",0),patch.object(k,"_lookup_state","not_checked"),patch.object(k.subprocess,"run",return_value=result) as call:
+            k.resolve_account()
+            self.assertEqual(k.username(),"demo123")
+            self.assertEqual(k._lookup_state,"verified")
+            env=call.call_args.kwargs["env"]
+            self.assertNotIn("PRIVI_OWNER_TOKEN",env)
+            self.assertNotIn("KAGGLE_USERNAME",env)
+            self.assertNotIn("KGAT_",str(call.call_args.args))
+            self.assertTrue(k.kernel("owner","a"*32).startswith("demo123/"))
+            k.resolve_account()
+            self.assertEqual(call.call_count,1)
+
+    def test_legacy_identity_configuration(self):
+        with patch.dict(os.environ,{"KAGGLE_API_TOKEN":json.dumps({"username":"example","key":"a"*32}),"KAGGLE_USERNAME":"example@mail.invalid"}):
+            self.assertEqual(k.credentials()["KAGGLE_USERNAME"],"example")
+            self.assertNotIn("KAGGLE_API_TOKEN",k.credentials())
+
     def test_remote_states(self):
         with patch.object(k,"call",return_value="has status KernelWorkerStatus.COMPLETE"):self.assertEqual(k.remote_status("a/b"),"output_ready")
 
