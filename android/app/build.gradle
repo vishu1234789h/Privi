@@ -2,6 +2,7 @@ plugins { id 'com.android.application' }
 android {
  namespace 'com.privi.cinema.nativeapp'
  compileSdk 35
+ buildTypes { debug { applicationIdSuffix '.beta40' } }
  defaultConfig { applicationId 'com.privi.cinema.nativeapp'; minSdk 23; targetSdk 35; versionCode 40; versionName '40.0-short-drama-beta' }
  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
