@@ -13,6 +13,10 @@ import android.view.WindowManager;
 import android.webkit.*;
 import android.widget.FrameLayout;
 import android.widget.Toast;
+import android.widget.Button;
+import android.view.Gravity;
+import android.view.WindowInsets;
+import android.os.Build;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 import androidx.webkit.JavaScriptReplyProxy;
@@ -58,12 +62,42 @@ public class MainActivity extends Activity {
  @Override public void onCreate(Bundle b){
   super.onCreate(b);getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
   root=new FrameLayout(this);web=new WebView(this);root.addView(web,new FrameLayout.LayoutParams(-1,-1));setContentView(root);
-  WebSettings s=web.getSettings();s.setJavaScriptEnabled(true);s.setDomStorageEnabled(true);s.setAllowFileAccess(false);s.setAllowContentAccess(true);s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);s.setMediaPlaybackRequiresUserGesture(true);s.setUserAgentString(s.getUserAgentString()+" PriviNative/18");
+  // Android 15 draws behind the system bars. Keep the studio controls reachable.
+  if(Build.VERSION.SDK_INT>=35){
+   root.setOnApplyWindowInsetsListener((view,insets)->{
+    android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout()|WindowInsets.Type.ime());
+    view.setPadding(bars.left,bars.top,bars.right,bars.bottom);
+    return insets;
+   });
+   root.requestApplyInsets();
+  }
+  root.setBackgroundColor(0xff0a0b0e);
+  web.setBackgroundColor(0xff0a0b0e);
+  Button retry=new Button(this);
+  retry.setVisibility(View.GONE);
+  retry.setOnClickListener(v->{retry.setVisibility(View.GONE);web.reload();});
+  root.addView(retry,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
+  WebSettings s=web.getSettings();s.setJavaScriptEnabled(true);s.setDomStorageEnabled(true);s.setAllowFileAccess(false);s.setAllowContentAccess(true);s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);s.setMediaPlaybackRequiresUserGesture(true);s.setUserAgentString(s.getUserAgentString()+" PriviNative/40");
   CookieManager.getInstance().setAcceptCookie(true);CookieManager.getInstance().setAcceptThirdPartyCookies(web,false);
   web.setWebViewClient(new WebViewClient(){
+   @Override public void onPageStarted(WebView v,String url,android.graphics.Bitmap icon){
+    retry.setVisibility(View.GONE);
+   }
+   @Override public void onReceivedError(WebView v,WebResourceRequest r,WebResourceError error){
+    if(r.isForMainFrame()&&trusted(r.getUrl())){
+     retry.setText("Reconnect to PRIVI");
+     retry.setVisibility(View.VISIBLE);
+    }
+   }
+   @Override public void onReceivedHttpError(WebView v,WebResourceRequest r,WebResourceResponse error){
+    if(r.isForMainFrame()&&trusted(r.getUrl())&&error.getStatusCode()>=500){
+     retry.setText("Studio unavailable · Try again");
+     retry.setVisibility(View.VISIBLE);
+    }
+   }
    @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){
     if(trusted(r.getUrl()))return false;
-    if(r.isForMainFrame()&&"https".equals(r.getUrl().getScheme()))Toast.makeText(MainActivity.this,"External links are disabled in this test app.",Toast.LENGTH_SHORT).show();
+    if(r.isForMainFrame()&&"https".equals(r.getUrl().getScheme()))Toast.makeText(MainActivity.this,"Only PRIVI pages open in the app.",Toast.LENGTH_SHORT).show();
     return true;
    }
   });
@@ -139,7 +173,7 @@ public class MainActivity extends Activity {
    @Override public void onDone(String id){finish(id,true);}
    @Override public void onError(String id){finish(id,false);}
   });
-  web.loadUrl(ORIGIN+"/account.html?v=18");
+  web.loadUrl(ORIGIN+"/account.html?v=40");
  }
  private void closeExport(){if(exportStream!=null)try{exportStream.close();}catch(IOException ignored){}exportStream=null;exportSize=0;exportWritten=0;}
  private void hideFullscreen(){if(fullscreen!=null){root.removeView(fullscreen);fullscreen=null;web.setVisibility(View.VISIBLE);if(fullscreenCallback!=null)fullscreenCallback.onCustomViewHidden();fullscreenCallback=null;}}
@@ -149,6 +183,15 @@ public class MainActivity extends Activity {
   if(req==SAVE&&saveReply!=null){JavaScriptReplyProxy r=saveReply;String id=saveId;saveReply=null;saveId=null;
    try{if(result!=RESULT_OK||data==null||data.getData()==null)throw new IOException("Save cancelled.");exportStream=getContentResolver().openOutputStream(data.getData(),"w");if(exportStream==null)throw new IOException("Unable to save file.");answer(r,id,true,null,null);}catch(Exception e){closeExport();answer(r,id,false,null,e.getMessage());}
   }
+ }
+ @Override protected void onPause(){
+  CookieManager.getInstance().flush();
+  if(web!=null)web.onPause();
+  super.onPause();
+ }
+ @Override protected void onResume(){
+  super.onResume();
+  if(web!=null)web.onResume();
  }
  @Override public void onBackPressed(){if(fullscreen!=null)hideFullscreen();else if(web.canGoBack())web.goBack();else super.onBackPressed();}
  @Override protected void onDestroy(){if(picker!=null)picker.onReceiveValue(null);if(pending!=null){pending.file.delete();pending=null;}closeExport();if(tts!=null){tts.stop();tts.shutdown();}if(web!=null)web.destroy();super.onDestroy();}
