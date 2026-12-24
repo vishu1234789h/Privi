@@ -599,9 +599,19 @@ class Handler(SimpleHTTPRequestHandler):
         except Exception:good=False
         if not good:return self.response_json(401,{"error":"Invalid owner sign-in."})
         self.response_json(200,{"ok":True},"privi_owner="+new_session()+"; Path=/; Max-Age=28800; Secure; HttpOnly; SameSite=Strict")
+def check_account_endpoint():
+    # Health only, never credentials or a test login. Do not delay HTTP startup.
+    if not SUPABASE or not PUBLISHABLE:return
+    try:
+        health=supa("/auth/v1/health")
+        LOG.info("PRIVI auth endpoint reachable=%s",isinstance(health,dict))
+    except AccountError as error:
+        LOG.warning("PRIVI auth endpoint unavailable status=%s",error.status)
+
 if __name__=="__main__":
     port=int(os.environ.get("PORT") or "10000")
     server=ThreadingHTTPServer(("0.0.0.0",port),Handler)
     print(f"PRIVI listening on 0.0.0.0:{port}",flush=True)
     threading.Thread(target=kaggle_personal.startup_check,daemon=True).start()
+    threading.Thread(target=check_account_endpoint,daemon=True).start()
     server.serve_forever()

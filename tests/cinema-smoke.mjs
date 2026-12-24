@@ -123,6 +123,7 @@ try{
  assert.equal(await page.locator("#directCast img").count(),1);
  console.log("PASS: 48-shot template, consent, mobile review and voice settings.");
  // Public beta entry point must not require account registration.
+ await page.route("**/api/customer/status",r=>r.fulfill({status:401,json:{error:"Sign in first."}}));
  await page.goto("http://127.0.0.1:"+server.address().port+"/account.html");
  assert.equal(await page.getByRole("link",{name:"Try free movie studio"}).getAttribute("href"),"/film-studio.html");
  await page.locator('header img[src="/brand.svg"]').waitFor();
