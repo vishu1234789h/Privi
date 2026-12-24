@@ -22,3 +22,106 @@ header .brand-home{margin-left:auto;font-size:13px;text-align:right}
 :focus-visible{outline:3px solid #f3d5a0;outline-offset:4px}
 @media(max-width:420px){.privi-hero .login-actions{display:grid;grid-template-columns:1fr}.privi-hero .login-actions button{margin:0}.brand-lockup strong{font-size:22px}.privi-hero{border-radius:20px}}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{scroll-behavior:auto!important;animation:none!important;transition:none!important}}
+
+/* Short drama studio */
+:root{--ink:#0b0c0f;--glass:#16181e;--edge:#32353e;--soft:#b4b8c3;--ivory:#f8f6f3;--gold:#f2c282;--action:#ffe0ac}
+body.account,body.studio{background:var(--ink)!important;color:var(--ivory);font-family:system-ui,-apple-system,sans-serif;line-height:1.48}
+.account main,.studio main{max-width:860px;padding:12px clamp(14px,4vw,30px) 80px}
+header{min-height:54px}
+header img[src="/brand.svg"]{width:41px;height:41px;border-radius:12px}
+.brand-lockup strong{font-size:21px;color:#fff;letter-spacing:.2em}
+.brand-lockup small{font-size:8px;letter-spacing:.31em;color:#e4c6a2}
+header .brand-home{display:inline-flex;align-items:center;padding:8px 14px;border:1px solid var(--edge);border-radius:24px;text-decoration:none;font-weight:650;color:#fff}
+.account section,.studio section.step,.studio .panel,.account .panel,.studio .notice,.account .stat,.account .plan{background:var(--glass);border-color:var(--edge);box-shadow:none;border-radius:18px}
+.account input,.studio input,.studio select,.studio textarea{background:#0f1115;border:1px solid #40434c;color:var(--ivory);border-radius:10px;min-width:0;max-width:100%;padding:12px}
+.account input:focus,.studio input:focus,.studio textarea:focus,.studio select:focus{outline:2px solid var(--gold);outline-offset:1px}
+.account button,.studio button,.account a.cta,.signinStudio{cursor:pointer;background:var(--action);border-radius:12px;color:#211910;letter-spacing:-.015em;font-weight:750;text-decoration:none;transition:background .15s,border-color .15s}
+.studio button.alt,.account button.ghost,.account a.ghost{background:#22242a;border:1px solid #383b46;color:#fff}
+.account button:active,.studio button:active{transform:translateY(1px)}
+.account p,.studio p,.account .muted,.studio .muted,.studio small{color:var(--soft)}
+.account a,.studio a{color:var(--action)}
+.account .eyebrow,.studio .eyebrow,.studio .gold,.studio .kicker{color:var(--gold)}
+.account .eyebrow,.studio .eyebrow,.studio .kicker{font-size:10px;letter-spacing:.19em;font-weight:800}
+.account .privi-hero,.trainCard{isolation:isolate;position:relative;display:flex;flex-direction:column;align-items:start;overflow:hidden;border-radius:20px;background:#101615 url(/last-train.webp) 65% 38% /cover no-repeat;border:1px solid #ffffff2e;margin:14px 0;padding:clamp(22px,4vw,38px)!important;box-shadow:none}
+.account .privi-hero{min-height:clamp(365px,49vw,430px);justify-content:center}
+.account .privi-hero:before,.trainCard:before{content:"";inset:0;position:absolute;border:none;box-shadow:none;transform:none;border-radius:0;z-index:-1;background:linear-gradient(90deg,#050908da,transparent 66%),linear-gradient(0deg,#070a0b99,transparent 50%)}
+.account .privi-hero h1{color:white;margin:14px 0 24px;font-family:Georgia,"Times New Roman",serif;font-size:clamp(40px,6vw,59px);font-weight:400;letter-spacing:-.045em;line-height:.99}
+.account .privi-hero h1 span,.trainCard strong{font-style:italic;color:#ffdfac}
+.hero-foot{display:flex;flex-direction:column;align-items:flex-start;gap:8px}
+.account .hero-foot a.cta{box-shadow:none;font-weight:750;padding:12px 20px;border-radius:12px}
+.account a.open-example{display:block;color:#fff;font-size:13px;font-weight:600;text-decoration:none;padding:6px 2px}
+.open-example span{color:var(--gold);margin-left:4px}
+.account ul.hero-tags{display:flex;align-items:center;margin:16px 0 0;list-style:none;padding:0;gap:10px}
+.hero-tags li{flex:auto;display:flex;align-items:center;text-align:center;font-size:12px;font-weight:700;gap:10px}
+.hero-tags li:not(:last-child):after{display:block;content:"";height:1px;flex:1;background:#fff3}
+.hero-tags li:last-child{flex:0}
+.pilot-info{font-size:13px;margin:10px 0 21px}
+.account section{padding:clamp(16px,4vw,26px)}
+.account h2,.studio h2{font-size:22px;line-height:1.15;letter-spacing:-.035em;font-weight:730;margin:0 0 8px}
+.account section>p:first-of-type{margin:5px 0 16px}
+.account .login-actions{display:flex;gap:10px;margin:12px 0 0}
+.account .login-actions button{flex:1;margin-right:0}
+.account #recover{border:0;padding:5px 0;background:none;color:var(--gold);font-size:14px}
+.share-row,.studioLinks,.quickNav{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.share-row{justify-content:space-between}
+.studioLinks:has(#resumeGpu[hidden]){display:none}
+.studio h1{margin:5px 0 14px;letter-spacing:-.045em}
+.studio #storyHeader{margin-top:16px}
+.trainCard{justify-content:center;min-height:262px}
+.trainCard strong{margin-top:8px;display:block;font:italic 42px/.98 Georgia,serif;letter-spacing:-.045em;color:#fdf6ee}
+.trainCard p{max-width:28ch;color:#e3e0dc;font-size:14px;margin:10px 0 15px}
+.trainCard button{font-size:14px;padding:9px 16px}
+.studio .steps{margin:16px 0 4px}
+.studio .steps span{height:3px;background:var(--edge)}
+.studio .steps span.active{background:var(--gold)}
+.studio #counter{font-size:10px;letter-spacing:.14em;font-weight:750;margin:8px 0}
+.studio section.step{padding:clamp(14px,3vw,22px);margin-top:10px}
+.studio .step .panel{background:#101216;padding:16px}
+.studio .notice{border:1px solid #645039;background:#2b251df0;color:#edd1a3;font-size:13px}
+.studio .step p{font-size:14px}
+.studio .step .muted{font-size:13px}
+.studio .fast,.studio .signinStudio{display:block;width:100%;text-align:center;background:var(--action);color:var(--ink);padding:13px;margin:10px 0}
+.studio [hidden],.account [hidden]{display:none!important}
+.studio #story{min-height:175px}
+.studio #summary h3{font:italic 30px/1.1 Georgia,serif;color:var(--action);margin:14px 0 5px}
+#directCast{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:10px;margin:14px 0 10px}
+.miniCast{display:flex;gap:10px;border:1px solid #35373f;border-radius:14px;overflow:hidden;padding:9px;align-items:stretch}
+.miniCast img{width:32%;max-width:105px;min-width:68px;border-radius:9px;object-fit:cover}
+.miniCast div{display:grid;min-width:0;flex:1;gap:5px}
+.miniCast strong,.beat span,.studio h3{overflow-wrap:anywhere}
+.miniCast select{padding:7px 3px;border-radius:7px;font-size:13px}
+.quickNav button{flex:1;margin:0}
+.studio details#shortTimeline{border-block:1px solid var(--edge);margin:14px 0 6px;padding:12px 0}
+#shortTimeline summary{font-size:14px;font-weight:650;color:var(--gold);cursor:pointer}
+#shortLines{max-height:390px;overflow-y:auto}
+.studio .beat{display:flex;width:100%;text-align:left;gap:15px;padding:10px 4px;border-radius:0;background:none;border-bottom:1px solid var(--edge);font-weight:400;color:#eee;font-size:14px}
+.beat span:first-child{color:var(--gold);font-variant-numeric:tabular-nums}
+#videoServiceState h3,.studio #personalGpuPanel h3{margin-bottom:5px}
+.studio #videoServiceRetry,.studio #videoServiceState>a:not(.signinStudio){background:none;border:0;padding:4px 0;margin:4px 16px 5px 0;color:var(--gold);font-size:13px;text-decoration:underline}
+.studio #personalGpuPanel{border-color:#9c7c4b}
+.studio .tick{display:flex;gap:10px;align-items:start;cursor:pointer;font-weight:500;font-size:14px}
+.tick input[type=checkbox]{accent-color:var(--gold);flex-shrink:0;width:18px;height:18px;margin:2px 0 0}
+#scorePreview{margin-top:10px;height:38px}
+#personalGpuMessage{white-space:pre-line;color:var(--action);overflow-wrap:anywhere}
+#personalGpuVideo{width:100%;max-width:390px;max-height:74dvh;aspect-ratio:9/16;object-fit:contain;display:block;margin:10px auto;background:black;border-radius:14px}
+.studio #saveVideoDraft{padding:0;background:none;color:var(--action);border:0;font-size:14px}
+.studio div.panel:has(>#saveVideoDraft){padding:0;border:0;background:none}
+.studio .panel:has(>#saveVideoDraft) p:empty{display:none}
+@media(max-width:590px){
+ .account .privi-hero,.trainCard{background-position:81% center;justify-content:end}
+ .account .privi-hero{min-height:405px}
+ .account .privi-hero:before,.trainCard:before{background:linear-gradient(0deg,#06090bf7 0%,#090a0cdc 27%,transparent 68%),linear-gradient(90deg,#10101640,transparent 70%)}
+ .account .privi-hero .eyebrow{font-size:9px}
+ .account .privi-hero h1{font-size:41px;margin:8px 0 15px}
+ .hero-foot{width:100%;align-items:center;gap:3px}
+ .account .hero-foot a.cta{text-align:center;width:100%;padding:11px 9px}
+ .account a.open-example{padding-bottom:0}
+ .trainCard{min-height:290px;padding:17px!important}
+ .trainCard strong{font-size:34px}
+ .trainCard p{font-size:13px;max-width:32ch;margin:6px 0}
+ .trainCard button{margin-bottom:0}
+ .studio #personalGpuPanel{padding:13px}
+ .studio .quickNav{gap:6px}
+ .studio .quickNav button{padding:9px 8px;font-size:13px}
+ .account .login-actions button{padding-inline:5px;font-size:14px}
+}

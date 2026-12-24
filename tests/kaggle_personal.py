@@ -44,4 +44,72 @@ class TestPersonal(unittest.TestCase):
         with self.assertRaises(k.Error):k.dialogue_shots(p,240)
     def test_remote_states(self):
         with patch.object(k,"call",return_value="has status KernelWorkerStatus.COMPLETE"):self.assertEqual(k.remote_status("a/b"),"output_ready")
+
+    def test_selected_voice_portrait_and_soundtrack(self):
+        import runpy,base64
+        p={"lang":"en-IN","characters":[{"name":"Meera","neuralVoice":"bf_lily","photoPreset":"hd2"}],
+           "scenes":[{"speaker":"Meera","voiceLine":"Stop the train.","text":"She looks up."}]}
+        shots=k.dialogue_shots(p,60)
+        self.assertEqual(len(shots),12)
+        self.assertEqual(shots[0]["voice"],"bf_lily")
+        self.assertEqual({shot["portrait"] for shot in shots},{"hd2"})
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d)
+            k.package(root,"testuser/test-shot","c"*32,60,[s["prompt"] for s in shots],"dialogue",shots,score=True,captions=True)
+            plan=runpy.run_path(str(root/"render.py"))["PLAN"]
+            self.assertTrue(plan["captions"])
+            for key,name in [("hd2","cast-hd-2-thumb.jpg"),("score","midnight.mp3")]:
+                self.assertEqual(base64.b64decode(plan["assets"][key]),(k.ROOT/"public"/name).read_bytes())
+            self.assertNotIn("KAGGLE_API_TOKEN",(root/"render.py").read_text())
+        p["characters"][0]["photoPreset"]="../../secret"
+        with self.assertRaises(k.Error):k.dialogue_shots(p,15)
+
+    def test_indic_audio_consent(self):
+        import base64
+        p={"lang":"kn-IN","characters":[{"name":"Meera"}],"scenes":[{"speaker":"Meera","voiceLine":"ಬಾ","text":"Turns"}]}
+        pcm=bytes(16000)
+        data={"speech":{"0":base64.b64encode(pcm).decode()}}
+        with self.assertRaises(k.Error):k.attachments(data,p)
+        data["audio_consent"]=True
+        with self.assertRaises(k.Error):k.dialogue_shots(p,15)
+        clips=k.attachments(data,p)
+        self.assertEqual(k.dialogue_shots(p,15,clips)[0]["attachment"],0)
+        data["speech"]["0"]="invalid"
+        with self.assertRaises(k.Error):k.attachments(data,p)
+
+    def test_new_slug_access_denied_and_recovery(self):
+        import uuid
+        uid="owner"
+        body={"plan":{"lang":"en-IN","characters":[{"name":"M"}],"scenes":[{"speaker":"M","text":"watches"}]},
+              "seconds":15,"request_id":str(uuid.uuid4()),"personal_consent":True}
+        class Inline:
+            def __init__(self,target,daemon):self.run=target
+            def start(self):self.run()
+        with patch.dict(k.JOBS,{},clear=True),patch.object(k,"available",return_value=True),patch.object(k.threading,"Thread",Inline),patch.object(k,"call",side_effect=[k.Error(403,"missing"),"read ok","pushed",'a/b has status "KernelWorkerStatus.RUNNING"']) as cli:
+            ticket=k.submit(uid,body)["receipt"]
+            self.assertEqual(k.active_job(uid)["receipt"],ticket)
+            self.assertIsNone(k.active_job("other"))
+            self.assertEqual(k.submit(uid,body)["receipt"],ticket)
+            self.assertEqual(k.status(uid,ticket)["status"],"running")
+            self.assertEqual([c.args[0] for c in cli.call_args_list],["status","list","push","status"])
+
+    def test_errors_stay_private(self):
+        import subprocess
+        result=subprocess.CompletedProcess([],1,"","Permission 'kernels.get' was denied. PRIVATE_TEST")
+        with patch.object(k.subprocess,"run",return_value=result),self.assertRaises(k.Error) as e:k.call("status","private")
+        self.assertEqual(e.exception.status,403)
+        self.assertNotIn("PRIVATE_TEST",str(e.exception))
+        with patch.object(k,"call",return_value="PRIVATE_TEST CUDA out of memory"):
+            self.assertNotIn("PRIVATE_TEST",k.failure_message("test"))
+            self.assertIn("memory",k.failure_message("test"))
+        with patch.object(k,"call",return_value='Error warning\nrunning/name has status "KernelWorkerStatus.ERROR"\nFailure message: "complete"'):
+            self.assertEqual(k.remote_status("running/name"),"failed")
+
+    def test_rejects_overflow(self):
+        p={"lang":"en-IN","characters":[{"name":"A"}],"scenes":[{"text":"looks around","speaker":"A","voiceLine":"hello"}]*13}
+        with self.assertRaises(k.Error):k.dialogue_shots(p,60)
+        with self.assertRaises(k.Error):k.silent_shots(p,60)
+        self.assertEqual(len(k.dialogue_shots(p,15)),3)
+        self.assertEqual(len(k.silent_shots(p,240)),48)
+
 if __name__=="__main__":unittest.main()

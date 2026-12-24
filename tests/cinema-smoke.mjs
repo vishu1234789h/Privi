@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import {readFile,stat} from "node:fs/promises";
 import {createServer} from "node:http";
 import {resolve,extname,basename} from "node:path";
-const root=resolve("public"),mime={".html":"text/html",".js":"application/javascript",".jpg":"image/jpeg",".webp":"image/webp",".png":"image/png",".json":"application/json",".svg":"image/svg+xml",".css":"text/css"};
+const root=resolve("public"),mime={".html":"text/html",".js":"application/javascript",".jpg":"image/jpeg",".webp":"image/webp",".png":"image/png",".json":"application/json",".svg":"image/svg+xml",".css":"text/css",".webp":"image/webp",".mp3":"audio/mpeg"};
 const server=createServer(async(req,res)=>{
  try{
   const path=resolve(root,"."+new URL(req.url,"http://localhost").pathname);
@@ -83,7 +83,7 @@ try{
  await page.waitForFunction(()=>document.querySelector("#personalGpuMessage").textContent.includes("running"));
  assert.equal(await page.locator("#personalGpuVideo").isVisible(),false);
  assert.match(await page.locator("#personalGpuMessage").textContent(),/live shot count unavailable/);
- await page.evaluate(()=>localStorage.removeItem("privi-personal-gpu"));
+ await page.evaluate(()=>{localStorage.removeItem("privi-personal-gpu");localStorage.removeItem("privi-renders-v40")});
  console.log("PASS: in-app owner GPU submission and provider status at mocked API boundary; no real inference.");
  // Invalid saved data must not overwrite the currently open project.
  await page.evaluate(()=>{const p=getPlan();p.characters[0]=null;try{restoreMovie(p);throw Error("unexpected success")}catch(e){if(!e.message.includes("invalid characters"))throw e}if(document.querySelector("#title").value!=="Integration test")throw Error("project overwritten")});
@@ -102,6 +102,26 @@ try{
  },{script:longScript,bytes:Array.from(buf)});
  assert.equal(planCheck.count,20);assert.equal(planCheck.dialogue,15);
  console.log("PASS: 20 screenplay beats, named speakers and locations.");
+ // Private owner review uses a 48-shot original script with a shorter preview.
+ await page.goto("http://127.0.0.1:"+server.address().port+"/film-studio.html?example=train");
+ await page.locator("#personalGpuPanel").waitFor();
+ assert.equal(await page.locator("#shortLines button").count(),48);
+ assert.equal(await page.locator("#directCast img").count(),2);
+ assert.equal(await page.locator("#personalGpuLength").inputValue(),"15");
+ await page.locator("#personalGpuLength").selectOption("240");
+ assert.match(await page.locator("#cutNotes").innerText(),/48 shots.*full script/);
+ await page.getByLabel("Arjun English voice").selectOption("am_onyx");
+ assert.equal(await page.evaluate(()=>getPlan().characters[0].neuralVoice),"am_onyx");
+ await page.locator("#personalGpuGenerate").click();
+ assert.match(await page.locator("#personalGpuMessage").innerText(),/Confirm personal/);
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),"Review overflow");
+ await page.screenshot({path:"privi-review.png",fullPage:true});
+ await page.locator("#tweakStory").click();
+ await page.locator("#story").fill("Meera: Don't open it.");
+ await page.locator("#shortReview").click();
+ assert.equal(await page.locator("#shortLines button").count(),1);
+ assert.equal(await page.locator("#directCast img").count(),1);
+ console.log("PASS: 48-shot template, consent, mobile review and voice settings.");
  // Public beta entry point must not require account registration.
  await page.goto("http://127.0.0.1:"+server.address().port+"/account.html");
  assert.equal(await page.getByRole("link",{name:"Try free movie studio"}).getAttribute("href"),"/film-studio.html");

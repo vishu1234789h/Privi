@@ -9,7 +9,7 @@ from urllib.error import HTTPError, URLError
 from http.cookies import SimpleCookie
 ROOT=pathlib.Path(__file__).resolve().parent/"public"
 PUBLIC_ORIGIN=os.environ.get("PRIVI_PUBLIC_ORIGIN","https://privi-cinema-demo.onrender.com").rstrip("/")
-STATIC_PATHS=frozenset(("/cast-hd-1.png","/cast-hd-1-thumb.jpg","/cast-hd-2.png","/cast-hd-2-thumb.jpg","/cast-hd-3.png","/cast-hd-3-thumb.jpg","/cast-hd-4.png","/cast-hd-4-thumb.jpg","/cast-hd-5.png","/cast-hd-5-thumb.jpg","/cast-hd-6.png","/cast-hd-6-thumb.jpg","/cast-hd-7.png","/cast-hd-7-thumb.jpg","/cast-hd-8.png","/cast-hd-8-thumb.jpg","/cast-1.jpg","/cast-2.jpg","/cast-3.jpg","/cast-4.jpg","/cast-5.jpg","/cast-6.jpg","/cast-7.jpg","/cast-8.jpg","/brand.svg","/brand.css","/index.html","/privacy.html","/manifest.json","/sw.js","/film-studio.html","/classic-studio.html","/account.html","/neural-voice-worker.js","/cinema3d.js"))
+STATIC_PATHS=frozenset(("/last-train.webp","/midnight.mp3","/shorts.js","/cast-hd-1.png","/cast-hd-1-thumb.jpg","/cast-hd-2.png","/cast-hd-2-thumb.jpg","/cast-hd-3.png","/cast-hd-3-thumb.jpg","/cast-hd-4.png","/cast-hd-4-thumb.jpg","/cast-hd-5.png","/cast-hd-5-thumb.jpg","/cast-hd-6.png","/cast-hd-6-thumb.jpg","/cast-hd-7.png","/cast-hd-7-thumb.jpg","/cast-hd-8.png","/cast-hd-8-thumb.jpg","/cast-1.jpg","/cast-2.jpg","/cast-3.jpg","/cast-4.jpg","/cast-5.jpg","/cast-6.jpg","/cast-7.jpg","/cast-8.jpg","/brand.svg","/brand.css","/index.html","/privacy.html","/manifest.json","/sw.js","/film-studio.html","/classic-studio.html","/account.html","/neural-voice-worker.js","/cinema3d.js"))
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
 LOG=logging.getLogger("privi")
 TOKEN=os.environ.get("PRIVI_OWNER_TOKEN","")
@@ -421,14 +421,15 @@ class Handler(SimpleHTTPRequestHandler):
                     finally:self.close_connection=True
                 return
             if path=="personal-gpu-status" and method=="GET":
-                return self.response_json(200,{"available":bool(owner and kaggle_personal.available()),"owner":bool(owner),"provider":"kaggle","scope":"personal-test","audio":bool(owner and kaggle_personal.available()),**({"checks":kaggle_personal.readiness(),"modes":["silent","dialogue"],"dialogue_experimental":True} if owner else {})})
+                return self.response_json(200,{"available":bool(owner and kaggle_personal.available()),"owner":bool(owner),"provider":"kaggle","scope":"personal-test","audio":bool(owner and kaggle_personal.available()),**({"checks":kaggle_personal.readiness(),"active":kaggle_personal.active_job(uid),"modes":["silent","dialogue"],"dialogue_experimental":True} if owner else {})})
             if path in ("personal-gpu-submit","personal-gpu-job","personal-gpu-media"):
                 if not owner:raise AccountError(403,"Verified founder required.")
                 try:
                     if path=="personal-gpu-submit" and method=="POST":
-                        return self.response_json(202,kaggle_personal.submit(uid,self.customer_body(260000)))
+                        return self.response_json(202,kaggle_personal.submit(uid,self.customer_body(10600000)))
                     if path=="personal-gpu-job" and method=="POST":
-                        return self.response_json(200,kaggle_personal.status(uid,self.customer_body().get("receipt")))
+                        body=self.customer_body()
+                        return self.response_json(200,kaggle_personal.status(uid,body.get("receipt"),body.get("retry") is True))
                     if path=="personal-gpu-media" and method=="GET":
                         params=parse_qs(urlsplit(self.path).query)
                         file=kaggle_personal.media(uid,params.get("receipt",[""])[0])
@@ -567,7 +568,7 @@ class Handler(SimpleHTTPRequestHandler):
             if asset:return self.response(200,asset[0],asset[1])
             return self.response_json(503,{"error":"Reference temporarily unavailable."})
         if path=="/api/health":
-            return self.response_json(200,{"status":"ok","version":"cinematic-gpu-test-39","mode":"cinematic-video-only","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
+            return self.response_json(200,{"status":"ok","version":"short-drama-40","mode":"cinematic-video-only","payments":False,"ai":False,"ownerLogin":bool(len(TOKEN)>=24 and EMAIL),"creatorEnabled":CREATOR,"accountsConfigured":bool(SUPABASE and PUBLISHABLE),"streamingConfigured":STREAMING})
         if path in ("/film-studio.html","/classic-studio.html") and not CREATOR:return self.send_error(503,"Creator not yet enabled")
         if path=="/api/session":return self.response_json(200,self.session())
         if path=="/api/catalog":return self.response_json(200,[])
@@ -602,4 +603,5 @@ if __name__=="__main__":
     port=int(os.environ.get("PORT") or "10000")
     server=ThreadingHTTPServer(("0.0.0.0",port),Handler)
     print(f"PRIVI listening on 0.0.0.0:{port}",flush=True)
+    threading.Thread(target=kaggle_personal.startup_check,daemon=True).start()
     server.serve_forever()

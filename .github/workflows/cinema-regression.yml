@@ -2,9 +2,12 @@ name: PRIVI Cinema Browser Regression
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, 'fix/privi-vertical-40']
     paths:
       - 'public/film-studio.html'
+      - 'public/shorts.js'
+      - 'public/account.html'
+      - 'public/brand.css'
       - 'public/cinema3d.js'
       - 'tests/cinema-smoke.mjs'
       - 'tests/kaggle_personal.py'
@@ -32,5 +35,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: PRIVI-cinematic-home-regression
-          path: privi-cinematic-home.png
+          path: |
+            privi-cinematic-home.png
+            privi-review.png
           retention-days: 7
