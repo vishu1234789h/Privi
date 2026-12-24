@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import {readFile,stat} from "node:fs/promises";
 import {createServer} from "node:http";
 import {resolve,extname,basename} from "node:path";
-const root=resolve("public"),mime={".html":"text/html",".js":"application/javascript",".jpg":"image/jpeg",".webp":"image/webp",".png":"image/png",".json":"application/json",".svg":"image/svg+xml",".css":"text/css",".webp":"image/webp",".mp3":"audio/mpeg"};
+const root=resolve("public"),mime={".html":"text/html",".js":"application/javascript",".jpg":"image/jpeg",".webp":"image/webp",".png":"image/png",".json":"application/json",".svg":"image/svg+xml",".css":"text/css",".mp3":"audio/mpeg"};
 const server=createServer(async(req,res)=>{
  try{
   const path=resolve(root,"."+new URL(req.url,"http://localhost").pathname);
@@ -16,7 +16,7 @@ await new Promise(r=>server.listen(0,"127.0.0.1",r));
 const browser=await chromium.launch({headless:true,args:["--use-angle=swiftshader","--enable-unsafe-swiftshader","--autoplay-policy=no-user-gesture-required"]});
 try{
  const page=await browser.newPage({viewport:{width:390,height:844}});
- const errors=[];page.on("pageerror",e=>errors.push(String(e)));
+ const errors=[];page.on("pageerror",e=>{console.error(e.message);errors.push(String(e))});
  page.on("dialog",d=>d.accept());
  await page.route("https://cdn.jsdelivr.net/npm/three@0.180.0/build/**",async route=>{
   const name=basename(new URL(route.request().url()).pathname);

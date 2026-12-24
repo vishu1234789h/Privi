@@ -213,7 +213,7 @@ async function checkPersonalGpu(){
   gpuSignIn=e.status===401;gpuCheckReason=e.message;
  }
 }
-const labels={submitting:"Sending private job",queued:"Queued on Kaggle",running:"Rendering",fetching:"Retrieving and checking MP4",
+const labels={submitting:"Sending private job",queued:"Queued on Kaggle",running:"GPU job running",fetching:"Retrieving and checking MP4",
  completed:"Movie ready",cancelled:"Render cancelled",rejected:"Submission declined",not_found:"Job unavailable",
  failed:"Render failed",retrieve_failed:"Download check failed",unknown:"Waiting for confirmation"};
 async function refreshPersonalGpu(retry=false){
